@@ -83,7 +83,7 @@
  window.tomeTransport={request:async(url,options={})=>{
   let result;
   try{await boot;let body;if(options.body)body=JSON.parse(options.body);
-   if(!['/api/state','/api/command','/api/diagnostics','/api/inspect'].includes(url))result={status:404,body:{error:'unknown path'}};
+   if(!['/api/state','/api/command','/api/diagnostics','/api/inspect','/api/target_preview','/api/battle_log'].includes(url))result={status:404,body:{error:'unknown path'}};
    else{
     if(url==='/api/command'){history.push(body);if(history.length>128)history.shift();}
     const hot=initialized,began=performance.now();result=await raw(url,body);

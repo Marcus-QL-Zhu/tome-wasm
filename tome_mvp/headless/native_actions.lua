@@ -138,10 +138,12 @@ local function native_result(p,result)
  if next(game.__coroutines or {}) or next(game.dialogs or {}) then error('native talent awaiting unsupported input') end
  return true,'native_declined'
 end
-function M.use(p,id,target)
+function M.use(p,id,target,aim)
  local entry=byid[id] or (M.target_kind(id)=='native' and {target='native'}); if not entry then return false,'unsupported_talent' end
  local ok,reason,t=talent_status(p,p[id]); if not ok then return false,reason end
- if entry.target=='hostile' then local valid,why=target_status(p,target,t); if not valid then return false,why end
+ if aim then
+  if entry.target=='self' then return false,'invalid_target' end
+ elseif entry.target=='hostile' then local valid,why=target_status(p,target,t); if not valid then return false,why end
  elseif entry.target=='grid' then
   if type(target)~='table' or type(target.x)~='number' or type(target.y)~='number' or target.x~=math.floor(target.x) or target.y~=math.floor(target.y) then return false,'invalid_target' end
   if target.x<0 or target.y<0 or target.x>=game.level.map.w or target.y>=game.level.map.h then return false,'invalid_target' end
@@ -154,9 +156,11 @@ function M.can_shoot(p)
  local ok=talent_status(p,p.T_SHOOT)
  return ok
 end
-function M.shoot(p,target)
+function M.shoot(p,target,aim)
  local ok,reason,t=talent_status(p,p.T_SHOOT); if not ok then return false,reason end
- local valid,why=target_status(p,target,t); if not valid then return false,why end
+ if not aim then
+  local valid,why=target_status(p,target,t); if not valid then return false,why end
+ end
  return native_result(p,p:useTalent(p.T_SHOOT,nil,nil,nil,target,false,true))
 end
 return M

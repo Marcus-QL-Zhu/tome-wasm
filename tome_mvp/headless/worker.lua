@@ -346,12 +346,22 @@ local function observe()
     local down=rescue.is_down(p)
     local leader=state.allies[1]
     local progress=rescue.progress(p)
-    local result={inventory=p._dm_world_id and require('campaign_items').list(state) or json.array(),campaign_bootstrap=state.campaign_bootstrap and true or false,campaign_bound=state.allies[1]._dm_world_id~=nil,campaign_withdrawn=state._dm_wipeout and true or false,controlled_actor=actor_projection(p),control_targets=controls,control_change=state.control_change and json.object(state.control_change) or json.null,rule_events=require('rule_events').public(state),entities=entities,input_request=require('native_inputs').public(),resolutions=json.array(state.resolutions or {}),last_action=state.last_action and json.object(state.last_action) or json.null,navigation=json.object({status=nav.status,x=nav.x or json.null,y=nav.y or json.null,stop_reason=nav.stop_reason or json.null}),down_events=event_list,mission_complete=mission_complete(),leader_id=leader.uid,control_actor_id=p.uid,rescue_progress=progress and json.object(progress) or json.null,ai_modes=json.array({'sweep','explore','rest'}),ai_mode=aioo.mode() or json.null,ai_alert=encode_health_alert(),ai_native_turn_count=aioo.native_turn_count(),ai_phase=aioo.phase() or json.null,ai_last_tid=type(p.ai_state.last_tid)=='string' and p.ai_state.last_tid or json.null,fixture=state_fixture,ai_config=ai_config,ai_status=ai_status,ai_stop_reason=ai_stop_reason or json.null,ai_epoch=ai_epoch,generation=generation,map=rows,explored_map=explored,visible_map=visible,terrain_visuals=terrain_visuals,party=party,enemies=enemies,events=events,talents=talents,ammo=ammo,save_unavailable_reason=save_reason or json.null,capabilities=json.object({use_item=p._dm_world_id~=nil and not awaiting and not progress and not down and not pending and not terminal and not p.dead,native_control=not awaiting and not progress and not pending and not terminal and not require('native_inputs').has_pending() and #controls>0,input_response=require('native_inputs').has_pending(),navigate_start=not awaiting and not progress and not down and not pending and not terminal and not p.dead,navigate_step=nav.status=='running' and not awaiting and not progress and not down and not pending and not terminal and not p.dead,confirm_down=awaiting and not terminal,takeover=rescue_ready and not pending and not terminal and (down or (not require('native_control').is_core(state,p) and rescue.is_down(leader))),return_control=rescue_ready and require('native_control').is_core(state,p) and not progress and not pending and (not terminal or terminal=='victory') and p~=leader and not rescue.is_down(leader),rescue_start=rescue_ready and require('native_control').is_core(state,p) and not awaiting and not pending and not terminal and not down and not progress,rescue_step=rescue_ready and not awaiting and not pending and not terminal and not down and progress~=nil,rescue_cancel=rescue_ready and not pending and not terminal and not down and progress~=nil,ranged=not awaiting and not progress and not down and not pending and not terminal and not p.dead and ammo>0 and native_actions.can_shoot(p),talent=not awaiting and not progress and not down and not pending and not terminal and not p.dead,melee=not awaiting and not progress and not down and melee and not terminal and true or false,wait=not awaiting and not progress and not down and not pending and not terminal and not p.dead,move=not awaiting and not progress and not down and not pending and not terminal and not p.dead,ai_step=not awaiting and not down and ai_status=='running' and not pending and not terminal and not p.dead,ai_start=not awaiting and not progress and not mission_complete() and not down and ai_status~='running' and not pending and not terminal and not p.dead,ai_config=not awaiting and not progress and not down and ai_status~='running' and not pending and not terminal and not p.dead,new_game=not awaiting and not pending and state.allies[1]._dm_world_id==nil}),turn=state.game.turn,paused=state.game.paused and true or false,status=terminal or (awaiting and 'awaiting_down_confirmation') or (mission_complete() and has_down() and 'pending_rescue' or 'active')}
+    local result={inventory=p._dm_world_id and require('campaign_items').list(state) or json.array(),campaign_bootstrap=state.campaign_bootstrap and true or false,campaign_bound=state.allies[1]._dm_world_id~=nil,campaign_withdrawn=state._dm_wipeout and true or false,controlled_actor=actor_projection(p),control_targets=controls,control_change=state.control_change and json.object(state.control_change) or json.null,rule_events=require('rule_events').public(state),entities=entities,input_request=require('native_inputs').public(),resolutions=json.array(state.resolutions or {}),last_action=state.last_action and json.object(state.last_action) or json.null,navigation=json.object({status=nav.status,x=nav.x or json.null,y=nav.y or json.null,stop_reason=nav.stop_reason or json.null}),down_events=event_list,mission_complete=mission_complete(),leader_id=leader.uid,control_actor_id=p.uid,rescue_progress=progress and json.object(progress) or json.null,ai_modes=json.array({'sweep','explore','rest'}),ai_mode=aioo.mode() or json.null,ai_alert=encode_health_alert(),ai_native_turn_count=aioo.native_turn_count(),ai_phase=aioo.phase() or json.null,ai_last_tid=type(p.ai_state.last_tid)=='string' and p.ai_state.last_tid or json.null,fixture=state_fixture,ai_config=ai_config,ai_status=ai_status,ai_stop_reason=ai_stop_reason or json.null,ai_epoch=ai_epoch,generation=generation,map=rows,explored_map=explored,visible_map=visible,terrain_visuals=terrain_visuals,party=party,enemies=enemies,events=events,talents=talents,ammo=ammo,save_unavailable_reason=save_reason or json.null,capabilities=json.object({use_item=p._dm_world_id~=nil and not awaiting and not progress and not down and not pending and not terminal and not p.dead,native_control=not awaiting and not progress and not pending and not terminal and not require('native_inputs').has_pending() and #controls>0,input_response=require('native_inputs').has_pending(),navigate_start=not awaiting and not progress and not down and not pending and not terminal and not p.dead,navigate_step=nav.status=='running' and not awaiting and not progress and not down and not pending and not terminal and not p.dead,confirm_down=awaiting and not terminal,takeover=rescue_ready and (not pending or awaiting) and not terminal and (down or (not require('native_control').is_core(state,p) and rescue.is_down(leader))),return_control=rescue_ready and require('native_control').is_core(state,p) and not progress and not pending and (not terminal or terminal=='victory') and p~=leader and not rescue.is_down(leader),rescue_start=rescue_ready and require('native_control').is_core(state,p) and not awaiting and not pending and not terminal and not down and not progress,rescue_step=rescue_ready and not awaiting and not pending and not terminal and not down and progress~=nil,rescue_cancel=rescue_ready and not pending and not terminal and not down and progress~=nil,ranged=not awaiting and not progress and not down and not pending and not terminal and not p.dead and ammo>0 and native_actions.can_shoot(p),talent=not awaiting and not progress and not down and not pending and not terminal and not p.dead,melee=not awaiting and not progress and not down and melee and not terminal and true or false,wait=not awaiting and not progress and not down and not pending and not terminal and not p.dead,move=not awaiting and not progress and not down and not pending and not terminal and not p.dead,ai_step=not awaiting and not down and ai_status=='running' and not pending and not terminal and not p.dead,ai_start=not awaiting and not progress and not mission_complete() and not down and ai_status~='running' and not pending and not terminal and not p.dead,ai_config=not awaiting and not progress and not down and ai_status~='running' and not pending and not terminal and not p.dead,new_game=not awaiting and not pending and state.allies[1]._dm_world_id==nil}),turn=state.game.turn,paused=state.game.paused and true or false,status=terminal or (awaiting and 'awaiting_down_confirmation') or (mission_complete() and has_down() and 'pending_rescue' or 'active')}
     if state._plane_origin then
         result.temporary_plane=state.game.zone.short_name
         result.capabilities.takeover=false
         result.capabilities.return_control=false
         result.capabilities.rescue_start=false
+    end
+    if result.capabilities.rescue_start then
+        local targets=json.array()
+        for _,ally in ipairs(state.allies) do
+            if ally~=p and rescue.is_down(ally) then
+                local ready,reason=rescue.can_rescue(p,ally)
+                targets[#targets+1]=json.object({id=ally.uid,ready=ready,reason=reason or json.null})
+            end
+        end
+        result.rescue_targets=targets
     end
     result.map_available=map~=nil;result.area_outside=not not (state._dm_area_outside and not map)
     if not map then assert(result.area_outside,'missing native map outside camp');for key in pairs(result.capabilities)do result.capabilities[key]=false end end
@@ -559,14 +569,14 @@ while true do
     if valid and req.expected_generation~=nil then
         valid = type(req.expected_generation)=='number' and req.expected_generation>=0 and req.expected_generation==math.floor(req.expected_generation) and req.expected_generation<=9007199254740991
     end
-    if valid and req.method~='capabilities' and req.method~='observe' and req.method~='dm_inspect' and req.method~='partition_enable' then bootstrap_migration_import=nil end
+    if valid and req.method~='capabilities' and req.method~='observe' and req.method~='dm_inspect' and req.method~='partition_enable' and req.method~='target_preview' and req.method~='battle_log' then bootstrap_migration_import=nil end
     if not valid then
         send('{"id":'..sid..',"ok":false,"error":{"code":"invalid_request","outcome":"rejected"}}')
     elseif id<=last_id then reject(id,'duplicate_or_old_id')
     elseif warm_pending and req.method~='partition_confirm' and req.method~='partition_abort' then last_id=id;reject(id,'partition_commit_pending')
     elseif req.method=='capabilities' then
         last_id=id
-        send('{"id":'..sid..',"ok":true,"result":{"protocol":"tome-headless-v1","ai_provider":"player_aioo_custom","ai_modes":["sweep","explore","rest"],"methods":{"capabilities":true,"create":true,"reset":true,"observe":true,"act":true,"advance":true,"save":true,"restore":true,"ai_stop":true},"web_commands":{"native_control":true,"melee":true,"wait":true,"move":true,"navigate_start":true,"navigate_step":true,"new_game":true,"ai_start":true,"ai_step":true,"ai_config":true,"ranged":true,"talent":true,"use_item":true,"takeover":true,"return_control":true,"rescue_start":true,"rescue_step":true,"rescue_cancel":true,"confirm_down":true,"input_response":true}}}')
+        send('{"id":'..sid..',"ok":true,"result":{"protocol":"tome-headless-v1","ai_provider":"player_aioo_custom","ai_modes":["sweep","explore","rest"],"methods":{"capabilities":true,"create":true,"reset":true,"observe":true,"act":true,"advance":true,"save":true,"restore":true,"ai_stop":true,"target_preview":true,"battle_log":true},"web_commands":{"native_control":true,"melee":true,"wait":true,"move":true,"navigate_start":true,"navigate_step":true,"new_game":true,"ai_start":true,"ai_step":true,"ai_config":true,"ranged":true,"talent":true,"use_item":true,"takeover":true,"return_control":true,"rescue_start":true,"rescue_step":true,"rescue_cancel":true,"confirm_down":true,"input_response":true}}}')
     elseif req.method=='create' then
         last_id=id
         local seed=req.params.seed
@@ -1225,6 +1235,33 @@ while true do
             local ok,result=xpcall(function() return require('native_catalog').read() end,debug.traceback)
             if ok then reply(id,result) else print(tostring(result));reject(id,'catalog_unavailable') end
         end
+    elseif req.method=='battle_log' then
+        last_id=id
+        if not state then reject(id,'not_created')
+        elseif req.expected_generation~=generation then reject(id,'stale_generation')
+        else
+            local logs=state.logs
+            local total=#logs
+            local before=req.params.before or total+1
+            if type(before)~='number' or before%1~=0 or before<1 or before>9007199254740991 then
+                reject(id,'invalid_log_cursor')
+            else
+                local last=math.min(total,before-1)
+                local first=math.max(1,last-99)
+                local events=json.array()
+                for i=first,last do events[#events+1]=logs[i].str end
+                reply(id,{generation=generation,total=total,first=first,last=last,events=events})
+            end
+        end
+    elseif req.method=='target_preview' then
+        last_id=id
+        if not state then reject(id,'not_created')
+        elseif req.expected_generation~=generation then reject(id,'stale_generation')
+        elseif terminal or not state.map or (pending and not require('native_inputs').has_pending()) then reject(id,'preview_unavailable')
+        else
+            local result,reason=require('target_preview').read(state,req.params)
+            if result then reply(id,result) else reject(id,reason) end
+        end
     elseif req.method=='inspect_actor' then
         last_id=id
         if not state then reject(id,'not_created')
@@ -1260,7 +1297,7 @@ while true do
         end
         local dm_door=req.params.type=='dm_open_door'
         if dm_door then req.params.type='move' end
-        local e, bump, door
+        local e, bump, door, down_ally
         if state then
             for _,foe in ipairs(state.combatants or state.enemies) do
                 if tostring(req.params.target)==tostring(foe.uid) then e=foe end
@@ -1268,7 +1305,13 @@ while true do
             end
             if req.params.type=='move' and type(req.params.dx)=='number' and type(req.params.dy)=='number' then
                 for _,ally in ipairs(state.allies) do
-                    if ally~=p and not ally.dead and not rescue.is_down(ally) and not ally.on_bump and not ally.can_talk and ally.x==p.x+req.params.dx and ally.y==p.y+req.params.dy then bump=ally end
+                    if ally~=p and not ally.dead and not ally.on_bump and not ally.can_talk and ally.x==p.x+req.params.dx and ally.y==p.y+req.params.dy then
+                        if not rescue.is_down(ally) then bump=ally
+                        elseif require('native_control').is_core(state,p) and p:reactionToward(ally)>=0
+                            and state.map(ally.x,ally.y,state.Map.ACTOR)==ally then
+                            down_ally=ally;bump=ally
+                        end
+                    end
                 end
                 local x,y=p.x+req.params.dx,p.y+req.params.dy
                 if x>=0 and y>=0 and x<state.map.w and y<state.map.h and state.map.seens(x,y) then
@@ -1443,9 +1486,11 @@ while true do
         elseif not p:enoughEnergy() then reject(id,'insufficient_energy')
         elseif req.params.type~='rescue_start' and req.params.type~='rescue_step' and req.params.type~='rescue_cancel' and req.params.type~='wait' and req.params.type~='move' and req.params.type~='talent' and req.params.type~='use_item' and req.params.type~='native_ai' and (req.params.type~='attack' or (req.params.mode~='melee' and req.params.mode~='ranged')) then reject(id,'unsupported')
         elseif req.params.type=='talent' and not native_actions.target_kind(req.params.talent) then reject(id,'unsupported_talent')
-        elseif ((req.params.type=='talent' and native_actions.target_kind(req.params.talent)=='hostile') or (req.params.type=='attack' and req.params.mode=='ranged')) and (not e or e.dead or not state.player_visible[e.uid]) then reject(id,'invalid_target')
+        elseif req.params.aim~=nil and (req.params.aim~=true or req.params.target~=nil or req.params.x~=nil or req.params.y~=nil
+            or (req.params.type~='talent' and not (req.params.type=='attack' and req.params.mode=='ranged'))) then reject(id,'invalid_target')
+        elseif not req.params.aim and ((req.params.type=='talent' and native_actions.target_kind(req.params.talent)=='hostile') or (req.params.type=='attack' and req.params.mode=='ranged')) and (not e or e.dead or not state.player_visible[e.uid]) then reject(id,'invalid_target')
         elseif req.params.type=='talent' and native_actions.target_kind(req.params.talent)=='self' and req.params.target~=nil then reject(id,'invalid_target')
-        elseif req.params.type=='talent' and native_actions.target_kind(req.params.talent)=='grid' and (type(req.params.x)~='number' or type(req.params.y)~='number' or req.params.x~=math.floor(req.params.x) or req.params.y~=math.floor(req.params.y) or req.params.x<0 or req.params.y<0 or req.params.x>=state.map.w or req.params.y>=state.map.h or not state.map.seens(req.params.x,req.params.y)) then reject(id,'invalid_target')
+        elseif not req.params.aim and req.params.type=='talent' and native_actions.target_kind(req.params.talent)=='grid' and (type(req.params.x)~='number' or type(req.params.y)~='number' or req.params.x~=math.floor(req.params.x) or req.params.y~=math.floor(req.params.y) or req.params.x<0 or req.params.y<0 or req.params.x>=state.map.w or req.params.y>=state.map.h or not state.map.seens(req.params.x,req.params.y)) then reject(id,'invalid_target')
         elseif req.params.type=='attack' and req.params.mode=='melee' and (not e or e.dead or not state.player_visible[e.uid] or math.max(math.abs(p.x-e.x),math.abs(p.y-e.y))~=1) then reject(id,'invalid_target')
         elseif req.params.type=='move' and (type(req.params.dx)~='number' or type(req.params.dy)~='number' or req.params.dx~=math.floor(req.params.dx) or req.params.dy~=math.floor(req.params.dy) or math.max(math.abs(req.params.dx),math.abs(req.params.dy))~=1) then reject(id,'invalid_move')
         elseif dm_door and (not door or bump) then reject(id,'door_unavailable')
@@ -1465,7 +1510,7 @@ while true do
                 local native_declined,manual_callback_queue=false,false
                 state.last_action=nil
                 local no_energy,was_active=false,nil
-                local moved_on_prior_energy=false
+                local moved_on_prior_energy, movement_prevented=false,false
                 if req.params.type=='talent' then
                     local t=p:getTalentFromId(req.params.talent)
                     if t then
@@ -1490,14 +1535,20 @@ while true do
                     if not result.energy_spent then refresh_visibility();return 'instant' end
                 elseif req.params.type=='wait' then p:waitTurn()
                 elseif req.params.type=='move' then
-                    local x,y=p.x+req.params.dx,p.y+req.params.dy
-                    local turn=state.game.turn
+                    local ox,oy,level,turn=p.x,p.y,state.game.level,state.game.turn
+                    local x,y=ox+req.params.dx,oy+req.params.dy
+                    local move_restricted=p:attr('never_move') or (p:attr('sleep') and not p:attr('lucid_dreamer'))
                     -- Combat:attackTarget can leave did_energy after AI melee. Actor:move
                     -- consumes that marker on the next displacement without a second charge.
                     local prior_energy=p.did_energy==true and not bump and not door
-                    local moved=p:move(x,y)
+                    local moved
+                    if down_ally then moved=rescue.move_into_down_ally(p,down_ally)
+                    else moved=p:move(x,y) end
                     moved_on_prior_energy=prior_energy and moved==true and p.x==x and p.y==y
                         and p.did_energy==nil and p.energy.value==energy and state.game.turn==turn and state.game.paused
+                    movement_prevented=(down_ally or (move_restricted and not moved)) and p.x==ox and p.y==oy
+                        and state.game.player==p and state.game.level==level and state.game.turn==turn
+                        and p.energy.value==energy and state.game.paused
                     if require('native_inputs').has_pending() then refresh_visibility();return 'await_input' end
                     if dm_door then p:waitTurn() end
                 elseif req.params.type=='talent' or (req.params.type=='attack' and req.params.mode=='ranged') then
@@ -1505,9 +1556,9 @@ while true do
                     local owner=capture_manual_frame()
                     if req.params.type=='talent' then
                         local target=e
-                        if native_actions.target_kind(req.params.talent)=='grid' then target={x=req.params.x,y=req.params.y} end
-                        accepted,reason=native_actions.use(p,req.params.talent,target)
-                    else accepted,reason=native_actions.shoot(p,e) end
+                        if not req.params.aim and native_actions.target_kind(req.params.talent)=='grid' then target={x=req.params.x,y=req.params.y} end
+                        accepted,reason=native_actions.use(p,req.params.talent,target,req.params.aim)
+                    else accepted,reason=native_actions.shoot(p,e,req.params.aim) end
                     if not accepted then return 'rejected:'..tostring(reason) end
                     if reason=='input_pending' then remember_manual_input(owner);refresh_visibility();return 'await_input' end
                     manual_callback_queue=publish_manual_post_frame(owner)
@@ -1564,6 +1615,10 @@ while true do
                 if p.energy.value>=energy then
                     if manual_callback_queue then refresh_visibility();return advance_to_boundary(0) end
                     if native_declined then refresh_visibility();return 'instant' end
+                    if movement_prevented then
+                        state.last_action={outcome='movement_prevented',energy_spent=false}
+                        refresh_visibility();return 'instant'
+                    end
                     if moved_on_prior_energy then
                         state.map.clean_fov=true; p:doFOV(); refresh_visibility(); return 'instant'
                     end

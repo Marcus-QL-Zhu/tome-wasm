@@ -20,7 +20,7 @@ async function wrapped(url, opts={}) {
   }
   return response;
 }
-const context={document,fetch:wrapped,setTimeout,console}; vm.createContext(context);
+const context={document,fetch:wrapped,setTimeout,queueMicrotask,console}; vm.createContext(context);
 vm.runInContext(fs.readFileSync("tome_mvp/web/app.js","utf8"),context);
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function state(){return (await wrapped("/api/state")).json();}
@@ -87,34 +87,36 @@ async function downEvents(){
   assert.equal(oldAI.status,409); assert.equal((await state()).turn,second.turn);
 }
 async function rescuePause(){
-  const before=await state(); const leader=before.party[0], rescuer=before.party[1];
+  await vm.runInContext("queue",context);
+  const before=await state(); const rescuer=before.party[1];
+  assert.equal(before.control_actor_id,rescuer.id);
   node("confirm_down").onclick(); await vm.runInContext("queue",context);
-  node("ally_target").value=String(rescuer.id); node("takeover").onclick(); await vm.runInContext("queue",context);
-  node("ally_target").value=String(leader.id); await node("rescue_start").onclick(); await vm.runInContext("queue",context);
+  await vm.runInContext("startRescue()",context); await vm.runInContext("queue",context);
   const current=await state(); const steps=calls.filter(c=>c.request.type==="rescue_step");
   assert.equal(steps.length,1); assert(current.rescue_progress); assert(current.party[0].down);
   const oldEpoch=steps[0].request.control_epoch; assert.notEqual(current.control_epoch,oldEpoch);
   const stale=await wrapped("/api/command",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({type:"rescue_step",revision:current.revision,control_epoch:oldEpoch})});
-  assert.equal(stale.status,409); node("rescue_cancel").onclick(); await vm.runInContext("queue",context);
+  assert.equal(stale.status,409); await vm.runInContext("startRescue()",context); await vm.runInContext("queue",context);
   const cancelled=await state(); assert.equal(cancelled.rescue_progress,null); assert(cancelled.party[0].down);
   const turn=cancelled.turn, count=calls.length; await stable(turn,count);
 }
 async function rescueFlow(){
+  await vm.runInContext("queue",context);
   const before=await state(); assert.equal(before.status,"awaiting_down_confirmation"); assert(before.mission_complete);
-  const leader=before.party[0], rescuer=before.party[1]; assert(leader.down); assert(leader.effects.some(e=>e.name==="晕倒")); assert.equal(before.control_actor_id,leader.id);
-  node("ally_target").value=String(rescuer.id); node("takeover").onclick(); await vm.runInContext("queue",context);
+  const leader=before.party[0], rescuer=before.party[1]; assert(leader.down); assert(leader.effects.some(e=>e.name==="晕倒"));
+  assert.equal(calls.find(c=>c.request.type==="takeover")?.request.target,String(rescuer.id));
   let current=await state(); assert.equal(current.control_actor_id,rescuer.id); assert.equal(current.status,"awaiting_down_confirmation");
   assert.equal(current.turn,before.turn); assert.equal(current.down_events[0].id,before.down_events[0].id);
   node("confirm_down").onclick(); await vm.runInContext("queue",context); current=await state(); assert.equal(current.turn,before.turn);
   if(current.capabilities.continue_pending) {vm.runInContext('manual({type:"continue_pending"})',context); await vm.runInContext("queue",context); current=await state();}
   assert.equal(current.status,"pending_rescue");
-  node("ally_target").value=String(leader.id); await node("rescue_start").onclick();
+  await vm.runInContext("startRescue()",context);
   current=await state(); assert.equal(current.status,"victory"); assert.equal(current.party[0].down,false);
   assert(Math.abs(current.party[0].hp-current.party[0].max_hp*.2)<1e-8);
   const steps=calls.filter(x=>x.request.type==="rescue_step"); assert.equal(steps.length,20);
   assert(steps.some(x=>x.response.rescue_progress?.completed===20));
   assert(steps.every(x=>x.status===200 && x.request.control_epoch===steps[0].request.control_epoch));
-  node("return_control").onclick(); await vm.runInContext("queue",context); current=await state();
+  vm.runInContext('manual({type:"return_control"})',context); await vm.runInContext("queue",context); current=await state();
   assert.equal(current.control_actor_id,leader.id); assert.equal(current.status,"victory");
 }
 (async()=>{

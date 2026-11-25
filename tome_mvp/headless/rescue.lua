@@ -11,11 +11,27 @@ local function is_core(actor)
 end
 local down
 local down_listener
+local manual_swap
 function M.set_down_listener(fn) down_listener=fn end
 local removing = setmetatable({}, {__mode='k'})
 
 function M.is_down(a)
     return a and a.tmp and a.tmp[EFFECT] ~= nil or false
+end
+
+function M.move_into_down_ally(actor, target)
+    local map,Map=game.level.map,require 'engine.Map'
+    assert(actor==game.player and is_core(actor) and is_core(target) and not M.is_down(actor)
+        and M.is_down(target) and not target.dead and actor:reactionToward(target)>=0
+        and math.max(math.abs(actor.x-target.x),math.abs(actor.y-target.y))==1
+        and map(actor.x,actor.y,Map.ACTOR)==actor and map(target.x,target.y,Map.ACTOR)==target,
+        'invalid down ally swap')
+    local previous=manual_swap
+    manual_swap={actor=actor,target=target,map=map,x=actor.x,y=actor.y}
+    local ok,result=pcall(actor.move,actor,target.x,target.y)
+    manual_swap=previous
+    if not ok then error(result,0) end
+    return result
 end
 
 local function finishing_fearscape(actor,id)
@@ -33,17 +49,24 @@ function M.withdraw_leader(a)
     a.life=1; a.changed=true
 end
 
-local function invalid(a)
-    return not a or a.dead or M.is_down(a) or a:attr('stunned') or a:attr('paralyzed')
-        or a:attr('sleep') or a:attr('dazed') or a:attr('confused') or a:attr('never_move')
-        or a:attr('stoned') or a:attr('encased') or a:attr('encased_in_ice')
+local rescue_blocking_attributes = {
+    'stunned','paralyzed','sleep','dazed','confused','stoned','encased','encased_in_ice',
+}
+
+local function rescuer_status(a)
+    if a.dead or M.is_down(a) then return 'rescuer_down' end
+    -- A movement restriction alone does not prevent an adjacent stationary rescue.
+    for _,attribute in ipairs(rescue_blocking_attributes) do
+        if a:attr(attribute) then return attribute end
+    end
 end
 
 function M.can_rescue(caster, target)
     if not caster or not target or caster == target then return false, 'invalid_target' end
     if not game.party:hasMember(caster) or not game.party:hasMember(target) then return false, 'not_party' end
     if not game.level:hasEntity(caster) or not game.level:hasEntity(target) then return false, 'not_on_level' end
-    if invalid(caster) then return false, 'incapacitated' end
+    local status=rescuer_status(caster)
+    if status then return false,status end
     if not M.is_down(target) then return false, 'target_not_down' end
     if not caster.x or not target.x or math.max(math.abs(caster.x-target.x), math.abs(caster.y-target.y)) ~= 1 then
         return false, 'not_adjacent'
@@ -210,7 +233,10 @@ function M.install()
         if move then cls.move=function(self,x,y,...)
             if M.is_down(self) and (x~=self.x or y~=self.y) then
                 local origin=active_state and active_state._plane_origin
-                if not origin or game.level.map~=origin.map or select(1,...)~=true then return false end
+                local swap=manual_swap
+                local permitted=swap and swap.target==self and swap.actor==game.player and
+                    swap.map==game.level.map and x==swap.x and y==swap.y
+                if select(1,...)~=true or not (permitted or (origin and game.level.map==origin.map)) then return false end
             end
             local ox,oy=self.x,self.y
             local result=move(self,x,y,...)
@@ -233,7 +259,7 @@ function M.install()
         if setTarget then cls.setTarget=function(self,target,...) if M.is_down(target) and not game.party:hasMember(self) then target=nil end return setTarget(self,target,...) end end
         if setEffect then cls.setEffect=function(self,...)
             local result=setEffect(self,...)
-            if self._mercenary_rescue and invalid(self) then M.cancel(self) end
+            if self._mercenary_rescue and rescuer_status(self) then M.cancel(self) end
             return result
         end end
     end

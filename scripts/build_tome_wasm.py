@@ -423,9 +423,8 @@ def main():
                                for p in sorted(folder.iterdir()) if p.is_file() and p.suffix in ('.js', '.mjs', '.html', '.css')}}
     source_identity = hashlib.sha256(json.dumps(identity_inputs, sort_keys=True).encode()).hexdigest()[:16]
     (out / "identity.json").write_text(json.dumps({"build_id": source_identity, "inputs": identity_inputs}, indent=2), encoding="utf-8")
-    public_modules = ["client.js", "engine_bridge.mjs", "browser_worker.mjs", "browser_checkpoint.mjs", "character_worker.mjs", "diagnostics.mjs", "kernel_runtime.mjs", "battle_session.mjs", "encounter_overlay.mjs", "dm.html"]
-    if args.experimental_native_partitions:
-        public_modules.extend(["partition_transport.mjs", "partition_session.mjs"])
+    # Both browser workers import these modules even in builds without partition support.
+    public_modules = ["client.js", "engine_bridge.mjs", "browser_worker.mjs", "browser_checkpoint.mjs", "character_worker.mjs", "diagnostics.mjs", "kernel_runtime.mjs", "battle_session.mjs", "encounter_overlay.mjs", "partition_transport.mjs", "partition_session.mjs", "dm.html"]
     for name in public_modules:
         source = ROOT / "tome_mvp/wasm" / name
         if source.exists():

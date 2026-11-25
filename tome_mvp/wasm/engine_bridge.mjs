@@ -45,6 +45,7 @@ export class EngineBridge {
     caps.ai_config=declared.ai_config===true && this.boundary==='decision' && (observed.ai_config===true || s.ai_status==='running');
     caps.pause=!outside && methods.observe===true; caps.save=false; caps.load=false; caps.ai_template_save=false; caps.ai_template_load=false;
     caps.continue_pending=this.pending && methods.advance===true;
+    if(methods.target_preview===true) caps.native_aim=!outside && this.boundary==='decision';
     if(['pending','input','await_input','terminal'].includes(this.boundary)) for(const k of ['move','navigate_start','navigate_step','wait','melee','ranged','talent','use_item','ai_step','native_control']) caps[k]=false;
     if(this.authorized && ('ai_epoch' in s) && s.ai_epoch!==this.authorizedAiEpoch) {this.revoke();this.reason='native_stop';}
     if ('ai_epoch' in s) this.aiEpoch=s.ai_epoch;
@@ -115,7 +116,8 @@ export class EngineBridge {
     if(t==='move' && (!integer(p.dx)||!integer(p.dy)||Math.max(Math.abs(p.dx),Math.abs(p.dy))!==1)) throw new Rejected('invalid move');
     if(t==='navigate_start' && (!keys('type','x','y')||!integer(p.x)||!integer(p.y))) throw new Rejected('invalid navigation target');
     if(['navigate_step','return_control','rescue_step','rescue_cancel'].includes(t) && !keys('type')) throw new Rejected('unexpected parameters');
-    if(['attack','takeover','rescue_start'].includes(t) && !id(p.target)) throw new Rejected('invalid target');
+    if('aim' in p && (p.aim!==true || this.snapshot.capabilities.native_aim!==true || p.target!=null || 'x' in p || 'y' in p || (t!=='talent' && !(t==='attack' && p.mode==='ranged'))))throw new Rejected('invalid aim request');
+    if(['attack','takeover','rescue_start'].includes(t) && !p.aim && !id(p.target)) throw new Rejected('invalid target');
     if(t==='native_control' && (!keys('type','target') || !id(p.target)))throw new Rejected('invalid native control target');
     if(t==='talent' && (typeof p.talent!=='string'||!p.talent||p.talent.length>128 || (p.target!=null&&!id(p.target)) || (('x' in p||'y' in p) && (p.target!=null||!integer(p.x)||!integer(p.y))))) throw new Rejected('invalid talent');
     if(t==='use_item' && (!keys('type','actor_id','slot','pos','uid')||typeof p.actor_id!=='string'||!p.actor_id||typeof p.slot!=='string'||!p.slot||!integer(p.pos)||p.pos<1||!integer(p.uid)||p.uid<1))throw new Rejected('invalid inventory selection');

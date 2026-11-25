@@ -1,6 +1,8 @@
 "use strict";
-let state = null, generation = 0, epoch = 0, queue = Promise.resolve(), gridAiming = false;
-let targeting = null, inspectionToken=0;
+let state = null, generation = 0, epoch = 0, queue = Promise.resolve();
+let targeting = null, inspectionToken=0, selectedEnemy=null, selectedTalent=null, takeoverAttempt=null;
+let downSettlementScene=null;
+let rescueFeedback=null;
 const $ = id => document.getElementById(id);
 const stateLabels = {active:"进行中",no_action:"没有可执行的动作",health_alert:"需要处理伤势",enemy_seen:"发现敌人",rested:"休息完成",party_critical:"队员重伤",awaiting_down_confirmation:"队员晕倒，等待确认",pending_rescue:"敌人已清剿，等待救援",paused:"已暂停",danger:"危急",blocked_danger:"危急停止",victory:"胜利",defeat:"失败",running:"运行中",idle:"待启动",stopped:"已停止",sweep:"扫荡",rest:"休息",explore:"探索",hunt:"追踪",fight:"战斗",budget_exhausted:"步数预算结束",user_stop:"玩家暂停",control_changed:"控制者已切换",input_required:"需要输入",native_input_required:"等待原生技能选择",native_input_resolved:"技能选择完成，等待继续",native_input_cancelled:"已取消技能选择",native_input_declined:"技能未生效，等待继续",native_input_interrupted:"技能后出现新危险",exploration_no_target:"没有可到达的探索目标",unclassified_dialog:"未识别的原生对话",ally_hp_at_or_below_25_percent_or_dead:"成员生命不高于 25% 或已死亡"};
 function canStartNavigation(s){return s?.capabilities?.navigate_start === true;}
@@ -32,17 +34,42 @@ function visibleEnemy(e,s,cells){
 function renderNativeInput(s){
  let box=$('native_input');
  if(!box){box=document.createElement('section');box.id='native_input';box.className='panel native-input';document.querySelector('.battlefield')?.append(box);}
- const input=s.input_request;box.hidden=!input;
- if(!input)return;
+ const input=s.capabilities?.input_response && !s.stale && s.input_request?.kind!=='target' ? s.input_request : null;box.hidden=!input;
+ if(!input){delete box.dataset.inputId;return;}
+ const firstDisplay=box.dataset.inputId!==String(input.id);
+ if(!firstDisplay)return;
+ box.dataset.inputId=String(input.id);
+ box.tabIndex=-1;
  const title=document.createElement('strong');title.textContent=cleanLog(input.prompt || '原生技能需要输入');
- const hint=document.createElement('p');hint.textContent=input.kind==='target'?'点击地图选择目标。Esc取消。':'选择一个原生选项。';
+ const hint=document.createElement('p');hint.textContent=input.kind==='quantity'?'输入数值，按 Enter 确认。Esc 取消。':'方向键选择，Enter 确认。Esc 取消。';
  const cancel=document.createElement('button');cancel.textContent='取消本次技能';cancel.onclick=()=>manual({type:'input_response',input_id:input.id,cancel:true});
- box.replaceChildren(title,hint,cancel);
+ box.replaceChildren(title,hint);
+ const choices=[];
  if(input.kind==='quantity'){
   const field=document.createElement('input');field.type='number';field.value=input.default ?? 0;field.setAttribute('aria-label','原生数值输入');if(input.min!=null)field.min=input.min;if(input.max!=null)field.max=input.max;
-  const accept=document.createElement('button');accept.textContent='确认数值';accept.onclick=()=>manual({type:'input_response',input_id:input.id,value:Number(field.value)});box.append(field,accept);
+  field.required=true;field.step='any';
+  const accept=document.createElement('button');accept.textContent='确认数值';accept.onclick=()=>{if(field.reportValidity())manual({type:'input_response',input_id:input.id,value:field.valueAsNumber});};
+  field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();if(!e.repeat)accept.click();}};
+  box.append(field,accept);
  }
- for(const option of input.options || []){const button=document.createElement('button');button.textContent=cleanLog(option.label);button.onclick=()=>manual({type:'input_response',input_id:input.id,choice:option.id});box.append(button);}
+ for(const option of input.options || []){
+  const button=document.createElement('button');button.textContent=cleanLog(option.label);
+  button.onclick=()=>manual({type:'input_response',input_id:input.id,choice:option.id});
+  choices.push(button);box.append(button);
+ }
+ box.append(cancel);
+ box.onkeydown=e=>{
+  if(e.key==='Escape'){
+   e.preventDefault();e.stopPropagation();if(!e.repeat)cancel.click();
+  }else if(choices.length && (e.key==='ArrowDown' || e.key==='ArrowUp')){
+   e.preventDefault();e.stopPropagation();
+   const current=choices.indexOf(document.activeElement);
+   const next=current<0 ? (e.key==='ArrowDown'?0:choices.length-1) :
+    (current+choices.length+(e.key==='ArrowDown'?1:-1))%choices.length;
+   choices[next].focus();
+  }
+ };
+ if(input.kind!=='target') (box.querySelector('input') || box).focus({preventScroll:true});
 }
 function automationAlertText(s){
   const alerts=Array.isArray(s.ai_alert) ? s.ai_alert : [];
@@ -60,8 +87,18 @@ function freezeView(message){
   display({...state,online:false,stale:true,status:'unknown',message:message || '内核结果未知；显示最后已确认的旧状态，操作已锁止',capabilities:{},ai_status:'stopped'});
 }
 function display(s) {
-  if(targeting && (s.generation!==targeting.generation || s.control_actor_id!==targeting.actor || s.stale || ['victory','defeat'].includes(s.status))) {targeting=null;gridAiming=false;}
+  const previousInput=state?.input_request?.id;
+  if(!state || s.generation!==state.generation || s.turn!==state.turn || s.control_actor_id!==state.control_actor_id)rescueFeedback=null;
+  if(state && (s.generation!==state.generation || s.control_actor_id!==state.control_actor_id)){
+    selectedTalent=null;selectedEnemy=null;
+  }
+  if(targeting && (s.generation!==targeting.generation || s.control_actor_id!==targeting.actor || s.revision!==targeting.revision || s.stale || s.session_suspended)) targeting=null;
   state = s;
+  if(s.input_request?.kind==='target' && s.input_request.id!==previousInput){
+    touchAim=null;
+    aimAt(initialAim());
+    void selectNativeAim({initial:true});
+  }
   if(typeof document.addEventListener==='function')renderNativeInput(s);
   const caps = s.capabilities || {};
   $("manual_mode").disabled=s.stale===true;
@@ -76,10 +113,8 @@ function display(s) {
   $("new").hidden=terminalUI.hideNew;
   document.querySelectorAll("[data-move]").forEach(b=>{b.disabled=caps.move !== true;});
   document.querySelectorAll("[data-command]").forEach(b=>{b.disabled=caps[b.dataset.command] !== true; b.title=b.disabled ? "原生桥尚未支持此操作" : "";});
-  for (const [id,cap] of [["melee","melee"],["ranged","ranged"],["auto","ai_start"],["pause","pause"],["new","new_game"]]) {$(id).disabled=caps[cap] !== true; $(id).title=$(id).disabled ? "当前不可用" : "";}
+  for (const [id,cap] of [["auto","ai_start"],["pause","pause"],["new","new_game"]]) {$(id).disabled=caps[cap] !== true; $(id).title=$(id).disabled ? "当前不可用" : "";}
   for(const [id,mode] of [["explore","explore"],["rest","rest"]]) {$(id).disabled=caps.ai_start!==true || !caps.ai_modes?.includes(mode);}
-  if(!(s.enemies || []).length){$("melee").disabled=true;$("melee").title="无可见目标";}
-  else if(caps.melee!==true) $("melee").title=caps.melee===false?"当前无法近战":"近战状态未知";
   const rows = Array.isArray(s.map) ? s.map : (Array.isArray(s.map?.rows) ? s.map.rows : []);
   const cells = rows.map(row => Array.from(String(row)));
   for (const [index,p] of (s.party || []).slice(0,3).entries()) {
@@ -91,6 +126,7 @@ function display(s) {
   $("status").textContent = `${s.online === false ? (s.message || "原生桥离线") + " · " : ""}${scene}回合 ${s.turn ?? "未知"} · 场次 ${s.generation ?? "未知"} · 状态 ${label(s.status)}${s.advance_status === "pending" ? " · 动作尚未到达决策边界" : (["input","await_input"].includes(s.advance_status) ? (s.down_events?.length ? " · 等待确认晕倒事件" : ` · 需要输入 ${label(s.input_request?.kind)}`) : "")}${s.pause_reason ? ` · 暂停原因 ${label(s.pause_reason)}` : ""} · AI ${label(s.ai_status)}${s.ai_mode ? ` · 模式 ${label(s.ai_mode)}` : ""}${s.ai_phase ? ` · 阶段 ${label(s.ai_phase)}` : ""}${s.ai_stop_reason ? ` · 停止原因 ${cleanLog(label(s.ai_stop_reason))}` : ""}${s.ai_control_reason === "budget_exhausted" ? " · 步数预算结束，已暂停" : ""} · 版本 ${s.revision}`;
   const nav=s.navigation;
   if(s.last_action?.outcome==='native_declined') $('status').textContent+=s.last_action.energy_spent ? ' · 技能未施放；原生规则已消耗行动时间' : ' · 技能未施放；本次未消耗行动时间';
+  if(s.last_action?.outcome==='movement_prevented') $('status').textContent+=' · 当前状态阻止移动，本次未消耗行动时间';
   $("navigation_status").textContent=nav ? `路径状态：${label(nav.status)}${Number.isInteger(nav.x) && Number.isInteger(nav.y) ? ` · 目的地 ${nav.x}, ${nav.y}` : ""}${nav.stop_reason ? ` · 原因 ${label(nav.stop_reason)}` : ""}` : "点击移动：当前不可用";
   $("status").title = `会话已运行 ${sessionDuration(s.elapsed_ms)}（墙钟时间）；status: ${s.status ?? ""}; pause_reason: ${s.pause_reason ?? ""}`;
   $("party").replaceChildren(...(s.party || []).map((p,i) => {const d=document.createElement("div");d.textContent=`${["@","a","b"][i] ?? ""} ${p.name ?? "未知"}${p.down === true ? "（晕倒）" : (p.dead === true ? "（死亡）" : "")}${p.id === s.control_actor_id ? "（当前控制）" : ""}${p.id === s.leader_id ? "（团长）" : ""} · 生命 ${typeof p.hp === "object" ? JSON.stringify(p.hp) : hp(p.hp)}${p.max_hp != null ? `/${hp(p.max_hp)}` : ""} · 装备 ${typeof p.equipment === "object" ? JSON.stringify(p.equipment) : (p.equipment ?? "未知")}${effects(p)}`;return d;}));
@@ -98,20 +134,18 @@ function display(s) {
   alertBox.textContent=automationAlertText(s);
   alertBox.hidden=!alertBox.textContent;
   const pendingDown=Array.isArray(s.down_events) ? s.down_events : [];
-  $("down_notice").textContent=pendingDown.length ? `队员晕倒，时间已停止。待确认 ${pendingDown.map(e=>(s.party || []).find(p=>p.id===e.actor_id)?.name ?? e.actor_id).join("、")}` : "";
-  $("confirm_down").disabled=caps.confirm_down !== true;
-  const controlSelect=$('native_control_target');
-  if(controlSelect){const previous=controlSelect.value;controlSelect.replaceChildren(...(s.control_targets || []).map(a=>{const o=document.createElement('option');o.value=String(a.id);o.textContent=a.name;return o;}));if([...controlSelect.options].some(o=>o.value===previous))controlSelect.value=previous;$('native_control').disabled=caps.native_control!==true;}
-  const allyPrevious=$("ally_target").value;
-  $("ally_target").replaceChildren(...(s.party || []).map(p=>{const o=document.createElement("option");o.value=String(p.id);o.textContent=`${p.name ?? p.id}${p.down ? "（晕倒）" : ""}`;return o;}));
-  if ([...$("ally_target").options].some(o=>o.value===allyPrevious)) $("ally_target").value=allyPrevious;
-  for(const id of ["takeover","return_control","rescue_start","rescue_step","rescue_cancel"]) $(id).disabled=caps[id] !== true;
-  $("rescue_progress").textContent=s.rescue_progress ? `救援 ${s.rescue_progress.completed ?? 0}/20 回合` : "";
-  const enemies = s.enemies || [], previous = $("target").value;
-  $("target").replaceChildren(...enemies.map(e=>{const o=document.createElement("option");o.value=String(e.id);o.textContent=e.name ?? String(e.id);return o;}));
-  if ([...$("target").options].some(o=>o.value===previous)) $("target").value=previous;
+  if(pendingDown.length)downSettlementScene=s.generation;
+  else if(s.advance_status!=="pending")downSettlementScene=null;
+  const settleDown=!pendingDown.length && downSettlementScene===s.generation && caps.continue_pending===true;
+  $("down_notice").textContent=pendingDown.length ? `队员晕倒，时间已停止。待确认 ${pendingDown.map(e=>(s.party || []).find(p=>p.id===e.actor_id)?.name ?? e.actor_id).join("、")}` :
+    settleDown ? "倒地已确认。继续结算后可操作队友。" : "";
+  $("confirm_down").textContent=settleDown?"继续结算":"确认晕倒事件";
+  $("confirm_down").disabled=settleDown?false:caps.confirm_down!==true;
+  $("down_confirm_hint").hidden=settleDown;
+  $("down_panel").hidden=!pendingDown.length && !settleDown;
+  const enemies = s.enemies || [];
+  if(!enemies.some(e=>e.id===selectedEnemy))selectedEnemy=null;
   $("enemies").replaceChildren(...enemies.map(e=>{const d=document.createElement("div");d.textContent=`${e.name ?? e.id} · ${JSON.stringify(e.position ?? (e.x != null && e.y != null ? [e.x,e.y] : "位置未知"))}${effects(e)}`;return d;}));
-  $("resources").textContent = `弹药 ${s.ammo ?? "未知"}`;
   const config = s.ai_config;
   $("ai_apply").disabled = caps.ai_config !== true || !config;
   $("ai_defaults").disabled = caps.ai_config !== true || !config;
@@ -127,16 +161,53 @@ function display(s) {
   } else { $("ai_weights").replaceChildren(); }
   const allTalents = Array.isArray(s.talents) ? s.talents : [];
   $("talent_status").replaceChildren(...allTalents.map(t=>{const d=document.createElement("div");d.textContent=`${t.name ?? t.id ?? "未知技能"} · ${skillEnabled(t,caps) ? "可用" : talentReason(t)} · 冷却 ${t.cooldown === false ? 0 : (t.cooldown ?? "未知")}${t.mode === "sustained" ? (t.active ? " · 持续中" : " · 未开启") : ""}${t.no_energy ? " · 不消耗行动能量" : ""} · 原生费用 ${t.resources == null ? "未知" : resourceCosts(t.resources)}`;return d;}));
-  const talents = allTalents.filter(t=>t && typeof t.id === "string" && skillEnabled(t,caps));
-  const previousTalent = $("talent").value;
-  $("talent").replaceChildren(...talents.map(t=>{const o=document.createElement("option");o.value=t.id;o.textContent=t.name ?? t.id;return o;}));
-  if ([...$("talent").options].some(o=>o.value===previousTalent)) $("talent").value=previousTalent;
-  $("cast").disabled=caps.talent !== true || talents.length===0;
   updateTalentTarget();
   const events = s.events || [];
-  $("events").replaceChildren(...(events.length ? events : ["尚未接通逐条原生战斗日志"]).map(e=>{const li=document.createElement("li");li.textContent=cleanLog(typeof e === "string" ? e : JSON.stringify(e));return li;}));
+  $("events").replaceChildren(...(events.length ? events : ["暂无战斗记录"]).map(logEntry));
+  $("open_battle_log").hidden=s.battle_log!==true;
+  renderRescueFeedback();
   if (typeof document.addEventListener === "function") renderHUD(s, cells);
+  scheduleTakeover(s);
 }
+function logEntry(event){
+  const li=document.createElement("li");li.textContent=cleanLog(typeof event==="string"?event:JSON.stringify(event));return li;
+}
+let battleLogPage=null,battleLogRequest=0;
+async function loadBattleLog(before){
+  const dialog=$("battle_log_dialog"), entries=$("battle_log_entries"), position=$("battle_log_position");
+  const request=++battleLogRequest, scene=state?.generation;
+  const older=$("older_battle_log"),newer=$("newer_battle_log"),latest=$("latest_battle_log");
+  older.disabled=newer.disabled=latest.disabled=true;
+  position.textContent="正在读取…";
+  try{
+    const response=await window.tomeTransport.request('/api/battle_log',{body:JSON.stringify({before})});
+    if(!response.ok)throw Error("战斗日志读取失败");
+    const page=await response.json();
+    if(request!==battleLogRequest || !dialog.open)return;
+    if(page.generation!==scene || state?.generation!==scene)throw Error("战局已切换，请重新打开日志");
+    battleLogPage=page;
+    entries.start=page.first;
+    entries.replaceChildren(...page.events.map(logEntry));
+    entries.scrollTop=before===undefined?entries.scrollHeight:0;
+    position.textContent=page.total?`${page.first}–${page.last} / ${page.total} 条`:"暂无战斗记录";
+    older.disabled=page.first<=1;
+    newer.disabled=page.last>=page.total;
+  }catch(error){
+    if(request===battleLogRequest && dialog.open)position.textContent=error.message;
+  }finally{
+    if(request===battleLogRequest && dialog.open)latest.disabled=false;
+  }
+}
+$("open_battle_log").onclick=()=>{
+  battleLogPage=null;
+  $("battle_log_entries").replaceChildren();
+  $("battle_log_dialog").showModal();
+  void loadBattleLog();
+};
+$("close_battle_log").onclick=()=>$("battle_log_dialog").close();
+$("older_battle_log").onclick=()=>{if(battleLogPage)void loadBattleLog(battleLogPage.first);};
+$("newer_battle_log").onclick=()=>{if(battleLogPage)void loadBattleLog(Math.min(battleLogPage.last+100,battleLogPage.total)+1);};
+$("latest_battle_log").onclick=()=>void loadBattleLog();
 async function observe(){
   try {
     const r=await fetch("/api/state",{cache:"no-store"});
@@ -159,7 +230,7 @@ function command(payload, expectedEpoch=epoch, expectedGeneration=null){
   queue=task.catch(e=>{if(!e.status || e.status>=500)freezeView('内核连接或结果未知；显示最后已确认的旧状态，操作已锁止');if(!state?.stale)$("status").textContent=e.message;});
   return task;
 }
-function manual(payload){targeting=null;gridAiming=false;generation++;command(payload).catch(()=>{});}
+function manual(payload){clearAim();generation++;command(payload).catch(()=>{});}
 function moveToSelectedCell(p,rows){
   const hero=controlledActor(state);
   const dx=p.x-hero?.x, dy=p.y-hero?.y, tile=rows[p.y]?.[p.x];
@@ -193,7 +264,10 @@ function stopNavigationForSelection(){
 }
 document.querySelectorAll("[data-move]").forEach(b=>b.onclick=()=>{const [dx,dy]=b.dataset.move.split(",").map(Number);manual({type:"move",dx,dy});});
 document.querySelectorAll("[data-command]").forEach(b=>b.onclick=()=>manual({type:b.dataset.command}));
-for (const [id,mode] of [["melee","melee"],["ranged","ranged"]]) $(id).onclick=()=>{if($("target").value)manual({type:"attack",target:$("target").value,mode});};
+function beginShot(){
+  if(state?.capabilities?.native_aim)manual({type:'attack',mode:'ranged',aim:true});
+  else beginAim("T_SHOOT","ranged","远程攻击");
+}
 $("ai_defaults").onclick=()=>{
   const talent_weights={};
   for(const t of state?.ai_config?.talents || []) talent_weights[t.id]=1;
@@ -204,14 +278,34 @@ $("ai_apply").onclick=()=>{
   document.querySelectorAll("[data-talent-weight]").forEach(input=>{talent_weights[input.dataset.talentWeight]=Number(input.value);});
   manual({type:"ai_config",stop_on_rare:$("stop_rare").checked,stop_enemy_count:Number($("stop_count").value),talent_weights});
 };
-$("confirm_down").onclick=()=>{const event=state?.down_events?.[0]; if(event) manual({type:"confirm_down",event_id:event.id,generation:state.generation});};
-if($('native_control'))$('native_control').onclick=()=>{if($('native_control_target').value)manual({type:'native_control',target:$('native_control_target').value});};
-$("takeover").onclick=()=>{if($("ally_target").value) manual({type:"takeover",target:$("ally_target").value});};
-$("rescue_start").onclick=async()=>{
-  if(!$("ally_target").value) return;
+$("confirm_down").onclick=()=>{
+  const event=state?.down_events?.[0];
+  if(event)manual({type:"confirm_down",event_id:event.id,generation:state.generation});
+  else if(downSettlementScene===state?.generation && state?.capabilities?.continue_pending)manual({type:"continue_pending"});
+};
+function adjacent(a,b){return Number.isInteger(a?.x) && Number.isInteger(a?.y) && Math.max(Math.abs(a.x-b?.x),Math.abs(a.y-b?.y))===1;}
+function scheduleTakeover(s){
+  const actor=controlledActor(s);
+  if(!s.capabilities?.takeover || s.input_request || !actor?.down){
+    if(!actor?.down)takeoverAttempt=null;
+    return;
+  }
+  const key=`${s.generation}:${actor.id}:${s.down_events?.find(e=>e.actor_id===actor.id)?.id ?? ''}`;
+  if(takeoverAttempt===key)return;
+  const distance=p=>Math.max(Math.abs(p.x-actor.x),Math.abs(p.y-actor.y));
+  const ally=(s.party || []).filter(p=>p.id!==actor.id && !p.down && !p.dead && p.hp>0 && Number.isInteger(p.x) && Number.isInteger(p.y)).sort((a,b)=>distance(a)-distance(b))[0];
+  if(!ally)return;
+  takeoverAttempt=key;
+  queueMicrotask(()=>{if(state?.generation===s.generation && state.control_actor_id===actor.id && state.capabilities?.takeover)manual({type:'takeover',target:String(ally.id)});});
+}
+async function startRescue(){
+  if(state.capabilities.rescue_cancel){manual({type:'rescue_cancel'});return;}
+  const options=rescueOptions(state);
+  const target=options.find(option=>option.ready);
+  if(!target){showRescueFeedback(rescueReason(options[0]?.reason || 'not_adjacent'));return;}
   const mine=++generation;
   try {
-    await command({type:"rescue_start",target:$("ally_target").value},epoch,mine);
+    await command({type:"rescue_start",target:String(target.id)},epoch,mine);
     const frozenControlEpoch=state?.control_epoch;
     while(mine===generation && state?.capabilities?.rescue_step===true && !terminal(state)) {
       await new Promise(resolve=>setTimeout(resolve,0));
@@ -220,37 +314,57 @@ $("rescue_start").onclick=async()=>{
     }
   } catch(e) {
     if(!e.status || e.status>=500) $("status").textContent="救援请求结果未知，请检查连接并暂停";
+    else showRescueFeedback(rescueReason(e.message));
   }
-};
-$("rescue_step").onclick=()=>manual({type:"rescue_step",control_epoch:state?.control_epoch});
-for(const id of ["return_control","rescue_cancel"]) $(id).onclick=()=>manual({type:id});
-function updateTalentTarget(){
-  const talent=(state?.talents || []).find(t=>t.id===$("talent").value);
-  $("grid_target_controls").hidden=!(gridAiming && talent?.target === "grid");
-  $("cast").textContent=talent?.mode === "sustained" && talent?.active ? "关闭持续技能" : "使用技能";
 }
-$("talent").onchange=()=>{targeting=null;gridAiming=false;updateTalentTarget();};
-$("cancel_grid_target").onclick=()=>{targeting=null;gridAiming=false;updateTalentTarget();};
-function beginTalent(){
-  const id=$("talent").value, talent=(state?.talents || []).find(t=>t.id===id);
+function rescueOptions(s){
+  const actor=controlledActor(s);
+  const options=s.rescue_targets || (s.party || []).filter(p=>p.down && !p.dead && p.id!==actor?.id).map(p=>({
+    id:p.id,ready:adjacent(actor,p),reason:'not_adjacent',
+  }));
+  return [...options].sort((a,b)=>Number(b.id===s.leader_id)-Number(a.id===s.leader_id));
+}
+function rescueReason(code){
+  return ({
+    not_adjacent:"请先移动到倒地队友旁边。",blocked_target:"地形挡住了救援。请从相邻的另一侧尝试。",
+    stunned:"当前角色受到震慑，解除后才能救援。",paralyzed:"当前角色麻痹，解除后才能救援。",
+    sleep:"当前角色在睡眠中，醒来后才能救援。",dazed:"当前角色处于眩晕，解除后才能救援。",
+    confused:"当前角色处于混乱，解除后才能救援。",stoned:"当前角色被石化，解除后才能救援。",
+    encased:"当前角色被包裹，脱困后才能救援。",encased_in_ice:"当前角色被冰封，脱困后才能救援。",
+    incapacitated:"当前角色受到限制，无法开始救援。",rescuer_down:"当前角色已倒地，请切换到可行动的队友。",
+    not_on_level:"当前角色和目标需要在同一楼层。",target_not_down:"该队友已不在倒地等待救援状态。",
+    busy:"当前角色正在执行其他动作。",interrupted:"原生休息流程中断了救援。",
+  })[code] || "当前条件下无法开始或继续救援。";
+}
+function renderRescueFeedback(){
+  const feedback=$("rescue_feedback");
+  feedback.hidden=!rescueFeedback;
+  feedback.textContent=rescueFeedback || "";
+}
+function showRescueFeedback(message){rescueFeedback=message;renderRescueFeedback();}
+function updateTalentTarget(){
+  $("cancel_aim").hidden=!aimInput();
+}
+$("cancel_aim").onclick=cancelAim;
+function beginTalent(id){
+  const talent=(state?.talents || []).find(t=>t.id===id);
   if(!id || !talent || !skillEnabled(talent,state?.capabilities)) return;
-  targeting=null;gridAiming=false;
+  selectedTalent=id;
+  clearAim();
   if(talent.target==='native'){manual({type:'talent',talent:id});return;}
   if(talent.target==='self'){manual({type:'talent',talent:id});return;}
   const candidates=Array.isArray(talent.target_ids)?talent.target_ids:[];
   if(talent.melee_target===true && candidates.length===1){manual({type:'talent',talent:id,target:String(candidates[0])});return;}
-  targeting={id,generation:state.generation,actor:state.control_actor_id,target:talent.target};
-  gridAiming=talent.target==='grid';updateTalentTarget();
-  $("status").textContent=`${talent.name ?? id}：请点击${gridAiming?'目标格子':'目标生物'}，Esc取消`;
+  if(state.capabilities.native_aim){manual({type:'talent',talent:id,aim:true});return;}
+  beginAim(id,talent.target,talent.name ?? id,candidates);
 }
-$("cast").onclick=beginTalent;
 $("new").onclick=()=>{generation++; epoch++; command({type:"new_game",seed:Number($("seed").value)}).catch(()=>{});};
 $("pause").onclick=()=>{generation++; epoch++; command({type:"pause"}).catch(()=>{});};
 $("restart_after_end").onclick=()=>$("new").onclick();
 $("export_diagnostics").onclick=async()=>{try {await window.tomeTransport.exportDiagnostics();}catch(e){$("runtime_message").textContent+=' 诊断导出失败：'+String(e.message);}};
 function terminal(s){return ["input","await_input","terminal"].includes(s?.advance_status) || ["blocked_danger","danger","victory","defeat"].includes(s?.status) || ["blocked_danger","danger","victory","defeat"].includes(s?.pause_reason);}
 async function startAutomation(mode){
-  targeting=null;gridAiming=false;
+  clearAim();
   const limit=Number($("limit").value);
   if (!$("limit").value.trim() || !Number.isInteger(limit) || limit<1 || limit>500) {$("status").textContent="请输入 1 至 500 的整数步数"; return;}
   const mine=++generation;
@@ -283,7 +397,113 @@ $("auto").onclick=()=>startAutomation("sweep");
 $("explore").onclick=()=>startAutomation("explore");
 $("rest").onclick=()=>startAutomation("rest");
 // The canvas is a view of the observer response. The server remains authoritative.
-let zoom = 25, camera = null, hoverGrid = null;
+let zoom = 25, camera = null, aimCursor = null, aimResult = null, aimRequested = null, aimBusy = false, touchAim = null;
+function aimInput(){
+  if(!state || state.stale || state.session_suspended) return null;
+  if(state.input_request?.kind==='target' && state.capabilities?.input_response) return {input_id:state.input_request.id};
+  return targeting ? {talent:targeting.id} : null;
+}
+function redrawAim(){if(camera && state)drawMap(state,(state.map || []).map(r=>Array.from(r)));}
+function clearAim(){
+  targeting=null;aimCursor=null;aimResult=null;aimRequested=null;touchAim=null;
+  updateTalentTarget();redrawAim();
+}
+function cancelAim(){
+  const input=aimInput();
+  if(input?.input_id!=null) manual({type:'input_response',input_id:input.input_id,cancel:true});
+  else clearAim();
+}
+function initialAim(candidates){
+  const hero=controlledActor(state);
+  if(!hero) return null;
+  const actors=(state.enemies || []).filter(a=>state.visible_map?.[a.y]?.[a.x]==='1' && (!candidates || candidates.some(id=>String(id)===String(a.id))));
+  const selected=actors.find(a=>a.id===selectedEnemy);
+  const distance=a=>(a.x-hero.x)**2+(a.y-hero.y)**2;
+  return selected || actors.sort((a,b)=>distance(a)-distance(b))[0] || hero;
+}
+function beginAim(id,kind,name,candidates){
+  targeting={id,target:kind,generation:state.generation,revision:state.revision,actor:state.control_actor_id};
+  touchAim=null;aimRequested=null;updateTalentTarget();aimAt(initialAim(candidates));
+  $("status").textContent=`${name} · 移动光标预览，点击或按空格确认，Esc 取消`;
+}
+function aimAt(point){
+  aimCursor=point ? {x:point.x,y:point.y} : null;
+  redrawAim();
+  void requestAimPreview();
+}
+function aimQuery(){
+  const input=aimInput(), p=aimCursor;
+  if(!input || !p || state.map?.[p.y]?.[p.x]===undefined) return null;
+  return {revision:state.revision,...input,...p};
+}
+async function requestAimPreview(){
+  const query=aimQuery(), transport=globalThis.window?.tomeTransport;
+  if(!query || aimBusy || !transport) return;
+  const key=JSON.stringify(query);
+  if(key===aimRequested) return;
+  const snapshot=state, intent=targeting;
+  aimRequested=key;aimBusy=true;
+  try{
+    const response=await transport.request('/api/target_preview',{body:JSON.stringify(query)});
+    const data=response.ok ? await response.json() : null;
+    if(data && state===snapshot && targeting===intent && JSON.stringify(aimQuery())===key){
+      aimResult={key,cells:data.cells};redrawAim();
+    }
+  }catch{}finally{
+    aimBusy=false;
+    if(JSON.stringify(aimQuery())!==key){
+      aimRequested=null;
+      void requestAimPreview();
+    }
+  }
+}
+async function selectNativeAim(mode){
+  const query=aimQuery(), transport=globalThis.window?.tomeTransport;
+  if(!query || !transport) return;
+  const current=state, cursor=aimCursor, intent=targeting;
+  try{
+    const response=await transport.request('/api/target_preview',{body:JSON.stringify({...query,...mode})});
+    if(!response.ok)return;
+    const {x,y}=await response.json();
+    if(state===current && aimCursor===cursor && targeting===intent && (x!==cursor.x || y!==cursor.y))aimAt({x,y});
+  }catch{}
+}
+function confirmSelf(p, input){
+  const dialog=document.createElement('dialog'), message=document.createElement('p');
+  message.id='target_self_prompt';message.textContent='将当前角色设为技能目标？';
+  const no=document.createElement('button'), yes=document.createElement('button');
+  no.textContent='取消施放';yes.textContent='确认';
+  no.onclick=()=>{
+    dialog.close();
+    if(aimInput()?.input_id===input.input_id)cancelAim();
+  };
+  dialog.oncancel=e=>{e.preventDefault();no.click();};
+  yes.onclick=()=>{
+    dialog.close();
+    if(aimInput()?.input_id===input.input_id)manual({type:'input_response',input_id:input.input_id,x:p.x,y:p.y});
+  };
+  dialog.id='target_self_confirmation';
+  dialog.setAttribute('aria-labelledby',message.id);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.append(message,no,yes);document.body.append(dialog);dialog.showModal();no.focus();
+}
+function confirmAim(p){
+  const input=aimInput();
+  if(!input || !p || state.map?.[p.y]?.[p.x]===undefined) return;
+  if(input.input_id!=null){
+    const hero=controlledActor(state);
+    if(state.input_request.confirm_self && p.x===hero?.x && p.y===hero?.y){confirmSelf(p,input);return;}
+    manual({type:'input_response',input_id:input.input_id,x:p.x,y:p.y});return;
+  }
+  if(targeting.target==='grid'){manual({type:'talent',talent:targeting.id,x:p.x,y:p.y});return;}
+  const foe=(state.enemies || []).find(a=>a.x===p.x&&a.y===p.y&&state.visible_map?.[p.y]?.[p.x]==='1');
+  const talent=(state.talents || []).find(t=>t.id===targeting.id);
+  if(foe && targeting.target==='ranged'){manual({type:'attack',mode:'ranged',target:String(foe.id)});return;}
+  if(foe && (talent?.target_ids || []).some(id=>String(id)===String(foe.id))){
+    manual({type:'talent',talent:targeting.id,target:String(foe.id)});return;
+  }
+  $("status").textContent='此处没有合法目标。请选择其他目标，或按 Esc 取消。';
+}
 function renderHUD(s, cells) {
   const hero=controlledActor(s);
   const summary=$("hero_summary");
@@ -320,21 +540,58 @@ function renderHUD(s, cells) {
     $(id).replaceChildren(...list.map(e=>{const d=document.createElement("div");d.className="effect";const url=assetURL(e.icon);if(url){nativeImage(e.icon);const img=document.createElement("span");img.style.backgroundImage=`url("${url}")`;img.className="effect-icon";img.setAttribute("aria-hidden","true");d.appendChild(img);}const text=document.createElement("span");text.textContent=e.id==="EFF_MERCENARY_DOWN" ? "晕倒（等待救援）" : `${e.name ?? e.id ?? "未知"} · ${e.dur ?? "未知"}`;d.appendChild(text);d.title=`来源：${e.source ?? "未知"}`;return d;}));
   }
   if(ef.some(e=>!["beneficial","detrimental"].includes(e.status))) $("unknown_effects").prepend("分类未知：");
-  $("down_panel").hidden=!(s.down_events || []).length;
   $("manual_mode").classList.toggle("active",s.ai_status!=="running");
   $("auto").classList.toggle("active",s.ai_status==="running");
-  const all=Array.isArray(s.talents)?s.talents:[], selected=$("talent").value;
-  $("hotbar").replaceChildren(...all.map((t,i)=>{const b=document.createElement("button");b.className="skill"+(t.active?" sustained":"")+(t.id===selected?" selected":"");b.disabled=!skillEnabled(t,s.capabilities);
+  const all=Array.isArray(s.talents)?s.talents:[], hotbar=$("hotbar"), scroll=hotbar.scrollLeft;
+  const buttons=all.map((t,i)=>{const b=document.createElement("button");b.className="skill"+(t.active?" sustained":"")+(t.id===selectedTalent?" selected":"");b.disabled=!skillEnabled(t,s.capabilities);
     const key=i<10?String((i+1)%10):i<20?`⇧${(i+1)%10}`:"";
     b.setAttribute("aria-label",cleanLog(t.name ?? t.id ?? "未知技能"));
     if(key) b.setAttribute("aria-keyshortcuts",i<10?key:`Shift+${(i+1)%10}`);
     const cost=t.effectivecost == null ? "未知" : resourceCosts(t.effectivecost);
     b.title=cleanLog(`${t.name ?? t.id}\n${t.description ?? ""}\n${skillEnabled(t,s.capabilities)?"可用":talentReason(t)} · 冷却 ${t.cooldown === false ? 0 : (t.cooldown ?? "未知")} · 实际消耗 ${cost}\n原生费用 ${t.resources == null ? "未知" : resourceCosts(t.resources)} · 范围 ${t.range ?? "未知"}`);
-    const url=assetURL(t.icon);if(url){nativeImage(t.icon);const img=document.createElement("span");img.style.backgroundImage=`url("${url}")`;img.className="skill-icon";img.setAttribute("aria-hidden","true");b.appendChild(img);}
-    const caption=document.createElement("span");caption.textContent=`${key} ${t.name ?? t.id}${t.active?" ●":""}${t.cooldown ? ` · ${t.cooldown}`:""}`;b.appendChild(caption);
-    b.onclick=()=>{ $("talent").value=t.id;beginTalent();renderHUD(state,cells); };
-    return b;}));
+    const url=assetURL(t.icon);
+    if(url){
+      nativeImage(t.icon);
+      const art=document.createElement("span"), img=document.createElement("span");
+      art.className="skill-art";img.className="skill-icon";img.style.backgroundImage=`url("${url}")`;
+      art.setAttribute("aria-hidden","true");art.append(img);
+      if(Number.isFinite(t.cooldown) && t.cooldown>0){
+        const count=document.createElement("span");count.className="skill-cooldown";count.textContent=Math.ceil(t.cooldown);
+        art.append(count);b.classList.add("cooling");
+      }
+      b.append(art);
+    }
+    const caption=document.createElement("span");caption.className="skill-caption";caption.textContent=`${key} ${t.name ?? t.id}${t.active?" ●":""}${!url && t.cooldown ? ` · ${t.cooldown}`:""}`;b.appendChild(caption);
+    b.onclick=()=>beginTalent(t.id);
+    return b;});
+  const caps=s.capabilities || {};
+  const hasDown=(s.party || []).some(p=>p.down && !p.dead);
+  const progress=s.rescue_progress;
+  const rescueTargets=rescueOptions(s);
+  const rescueHint=rescueTargets.length && !rescueTargets.some(target=>target.ready)?rescueReason(rescueTargets[0].reason):
+    "救援相邻的倒地队友，需要 20 回合";
+  const rescueLabel=progress?`取消救援（${progress.completed ?? 0}/20）`:"救援队友";
+  if(caps.ranged || s.ammo>0)buttons.push(utilitySkill("射击","shot",caps.ranged,beginShot));
+  buttons.push(
+    utilitySkill(rescueLabel,"rescue",caps.rescue_cancel || caps.rescue_start && hasDown,startRescue,
+      progress?rescueLabel:rescueHint),
+    utilitySkill("切换控制回团长","leader",caps.return_control,()=>manual({type:"return_control"}))
+  );
+  if(caps.native_control)for(const actor of s.control_targets || []){
+    buttons.push(utilitySkill(`控制${actor.name}`,"leader",true,()=>manual({type:"native_control",target:String(actor.id)})));
+  }
+  hotbar.replaceChildren(...buttons);
+  hotbar.scrollLeft=scroll;
   drawMap(s,cells);
+}
+function utilitySkill(label,icon,enabled,action,help=label){
+  const button=document.createElement("button"), art=document.createElement("span"), caption=document.createElement("span");
+  button.type="button";button.className="skill";button.title=help;button.setAttribute("aria-label",label);
+  button.disabled=!enabled;button.onclick=action;
+  art.className=`skill-art utility-icon utility-${icon}`;art.setAttribute("aria-hidden","true");
+  caption.className="skill-caption";caption.textContent=label;
+  button.append(art,caption);
+  return button;
 }
 const imageCache=new Map();
 const missingAssets=new Set();
@@ -380,15 +637,15 @@ function drawMap(s,cells) {
     else {ctx.fillStyle=(s.enemies || []).includes(actor)?"#ef8a73":"#72d7d0";ctx.fillText((s.enemies || []).includes(actor)?"e":"@",px+size/2,py+size/2);}
       for(const layer of actor.visual?.layers || []){const image=nativeImage(layer.image);if(image)drawNativeLayer(ctx,image,px,py,size,layer);}
   }
-  const talent=(s.talents || []).find(t=>t.id===$("talent").value);
-  if(hoverGrid && Number.isFinite(talent?.range) && Number.isInteger(hero?.x) && Number.isInteger(hero?.y)) {
-    ctx.strokeStyle="#6c9d91";ctx.lineWidth=1;
-    ctx.strokeRect((hero.x-talent.range-camera.left)*size,(hero.y-talent.range-camera.top)*size,(talent.range*2+1)*size,(talent.range*2+1)*size);
-  }
-  if(hoverGrid && gridAiming && talent?.target==="grid") {
-    const px=(hoverGrid.x-camera.left)*size,py=(hoverGrid.y-camera.top)*size;
+  if(aimCursor && aimInput()){
+    const colors={path:'#8bd5ff',blocked:'#ff7970',uncertain:'#f1ce72',area:'#83e2a1',uncertain_area:'#f1ce72'};
+    if(aimResult?.key===JSON.stringify(aimQuery())) for(const {x,y,path,area} of aimResult.cells || []){
+      const px=(x-camera.left)*size, py=(y-camera.top)*size;
+      if(area){ctx.globalAlpha=.35;ctx.fillStyle=colors[area];ctx.fillRect(px+1,py+1,size-2,size-2);ctx.globalAlpha=1;}
+      if(path){ctx.fillStyle=colors[path];ctx.fillRect(px+size*.39,py+size*.39,size*.22,size*.22);}
+    }
+    const px=(aimCursor.x-camera.left)*size,py=(aimCursor.y-camera.top)*size;
     ctx.strokeStyle="#f4ce78";ctx.lineWidth=2;ctx.strokeRect(px+1,py+1,size-2,size-2);
-    if(typeof talent.radius==="number" && talent.radius>0){ctx.strokeStyle="#ddb665";ctx.strokeRect(px-talent.radius*size,py-talent.radius*size,(talent.radius*2+1)*size,(talent.radius*2+1)*size);}
   }
   const mini=$("minimap"), m=mini.getContext("2d"), mw=mini.width=192,mh=mini.height=192,rows=Array.isArray(s.explored_map)?s.explored_map:cells.map(r=>r.join(""));
   m.fillStyle="#111719";m.fillRect(0,0,mw,mh);
@@ -406,6 +663,7 @@ if(typeof document.addEventListener==="function") {
   function point(e){const r=canvas.getBoundingClientRect();return {x:Math.floor((e.clientX-r.left)/camera.size)+camera.left,y:Math.floor((e.clientY-r.top)/camera.size)+camera.top};}
   canvas.addEventListener('contextmenu',async e=>{
     e.preventDefault();if(!camera || !state || state.stale)return;
+    if(aimInput()){cancelAim();return;}
     const p=point(e),actor=[...(state.party || []),...(state.entities || []),...(state.enemies || [])].find(a=>a.x===p.x&&a.y===p.y);
     if(!actor)return;
     const token=++inspectionToken,scene=state.generation;
@@ -435,36 +693,87 @@ if(typeof document.addEventListener==="function") {
       dialog.replaceChildren(title,close,content);if(!dialog.open)dialog.showModal();
     }catch(error){$('status').textContent='生物查看失败：'+error.message;}
   });
-  canvas.addEventListener("mousemove",e=>{if(!camera || !state)return;hoverGrid=point(e);drawMap(state,(state.map || []).map(r=>Array.from(r)));});
-  canvas.addEventListener("mouseleave",()=>{hoverGrid=null;if(state) drawMap(state,(state.map || []).map(r=>Array.from(r)));});
-  canvas.addEventListener("click",e=>{if(!camera || !state)return;const p=point(e);if(state.input_request?.kind==='target' && state.capabilities?.input_response){manual({type:'input_response',input_id:state.input_request.id,x:p.x,y:p.y});return;}const rows=state.explored_map || state.map || [];if(p.y<0||p.x<0||p.y>=rows.length||p.x>=rows[p.y].length||rows[p.y][p.x]===" "){stopNavigationForSelection();return;}
-    const talent=(state.talents || []).find(t=>t.id===$("talent").value);
-    if(targeting){
-      const intent=targeting;
-      if(intent.target==='grid'){targeting=null;gridAiming=false;updateTalentTarget();manual({type:'talent',talent:intent.id,x:p.x,y:p.y});return;}
-      const foe=(state.enemies || []).find(a=>a.x===p.x&&a.y===p.y);
-      if(foe && (talent?.target_ids || []).some(id=>String(id)===String(foe.id))){targeting=null;manual({type:'talent',talent:intent.id,target:String(foe.id)});}
-      else $("status").textContent='此处没有合法目标；请重新选目标或按Esc取消';
+  canvas.addEventListener("pointermove",e=>{
+    if(!camera || !aimInput() || e.pointerType==='touch')return;
+    const p=point(e);if(p.x!==aimCursor?.x || p.y!==aimCursor?.y)aimAt(p);
+  });
+  canvas.addEventListener("click",e=>{if(!camera || !state || state.stale)return;const p=point(e);
+    if(aimInput()){
+      if(!e.repeat && /^Digit[0-9]$/.test(e.code)){
+        const index=(Number(e.code.slice(-1))+9)%10+(e.shiftKey?10:0);
+        if(state.input_request?.talent_id && state.talents[index]?.id===state.input_request.talent_id){
+          e.preventDefault();confirmAim(aimCursor);return;
+        }
+      }
+      const key=p.x+':'+p.y;
+      if(e.pointerType==='touch' && touchAim!==key){touchAim=key;aimAt(p);return;}
+      confirmAim(p);
       return;
     }
+    const hero=controlledActor(state);
+    if(p.x===hero?.x && p.y===hero?.y){
+      if(state.capabilities?.wait)manual({type:"wait"});
+      return;
+    }
+    if(state.capabilities?.move && adjacent(hero,p) && (state.party || []).some(ally=>!ally.dead && ally.x===p.x && ally.y===p.y)){
+      manual({type:"move",dx:p.x-hero.x,dy:p.y-hero.y});
+      return;
+    }
+    const rows=state.explored_map || state.map || [];if(p.y<0||p.x<0||p.y>=rows.length||p.x>=rows[p.y].length||rows[p.y][p.x]===" "){stopNavigationForSelection();return;}
     const cells=(state.map || []).map(r=>Array.from(r));
     const enemy=(state.enemies || []).find(a=>a.x===p.x&&a.y===p.y&&visibleEnemy(a,state,cells));
-    if(enemy){stopNavigationForSelection();$("target").value=String(enemy.id);return;}
+    if(enemy){
+      selectedEnemy=enemy.id;
+      if(state.capabilities?.move && adjacent(controlledActor(state),enemy)){
+        const actor=controlledActor(state);
+        manual({type:"move",dx:p.x-actor.x,dy:p.y-actor.y});
+      }else stopNavigationForSelection();
+      return;
+    }
     moveToSelectedCell(p,rows);
   });
   document.addEventListener("keydown",e=>{if(e.target.matches("input,select,textarea,[contenteditable], [contenteditable] *")||e.ctrlKey||e.altKey||e.metaKey)return;
-    if($('creature_inspector')?.open)return;
+    if($('creature_inspector')?.open || $('target_self_confirmation')?.open || $("battle_log_dialog").open)return;
     const dirs={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0],Numpad7:[-1,-1],Numpad8:[0,-1],Numpad9:[1,-1],Numpad4:[-1,0],Numpad6:[1,0],Numpad1:[-1,1],Numpad2:[0,1],Numpad3:[1,1]};
+    if(aimInput()){
+      if(dirs[e.code]){
+        e.preventDefault();
+        const [dx,dy]=dirs[e.code], mode=state.input_request?.cursor_mode;
+        if(!e.shiftKey && mode!=="free" && mode!=="direction" && globalThis.window?.tomeTransport){
+          if(!e.repeat)void selectNativeAim({direction:5+dx-3*dy});
+          return;
+        }
+        const hero=controlledActor(state), from=mode==="direction" && !e.shiftKey ? hero : aimCursor || hero;
+        const p={x:from.x+dx,y:from.y+dy};
+        if(state.map?.[p.y]?.[p.x]!==undefined){
+          aimAt(p);
+          if(mode==="direction" && !e.shiftKey && !e.repeat)confirmAim(p);
+        }
+        return;
+      }
+      if(e.code==="Space" || e.code==="Enter" || e.code==="NumpadEnter"){
+        e.preventDefault();if(!e.repeat)confirmAim(aimCursor);return;
+      }
+      if(e.code==="Numpad5"){
+        e.preventDefault();
+        const hero=controlledActor(state);aimAt(hero);
+        if(state.input_request?.cursor_mode==='direction' && !e.repeat)confirmAim(hero);
+        return;
+      }
+      if(e.key==="Escape"){
+        e.preventDefault();cancelAim();return;
+      }
+    }
     const shortcut=automationShortcut(e);
     if(shortcut && !$(shortcut).disabled){e.preventDefault();$(shortcut).click();}
-    else if(e.key==="Escape"){e.preventDefault();if(state?.input_request && state.capabilities?.input_response){manual({type:'input_response',input_id:state.input_request.id,cancel:true});return;}const wasTargeting=!!targeting;targeting=null;gridAiming=false;updateTalentTarget();if(!wasTargeting && state?.capabilities?.pause) $("pause").onclick();}
+    else if(e.key==="Escape"){e.preventDefault();if(state?.input_request && state.capabilities?.input_response){manual({type:'input_response',input_id:state.input_request.id,cancel:true});return;}if(state?.capabilities?.pause) $("pause").onclick();}
     else if(dirs[e.code] && state?.capabilities?.move){e.preventDefault();manual({type:"move",dx:dirs[e.code][0],dy:dirs[e.code][1]});}
     else if((e.code==="Numpad5"||e.code==="Space"||e.key===".") && state?.capabilities?.wait && !(e.code==="Space" && e.repeat)){e.preventDefault();manual({type:"wait"});}
-    else if(/^Digit[0-9]$/.test(e.code)){const n=(Number(e.code.slice(-1))+9)%10+(e.shiftKey?10:0),button=$("hotbar").children[n];if(button&&!button.disabled){e.preventDefault();button.click();}}
+    else if(/^Digit[0-9]$/.test(e.code)){const n=(Number(e.code.slice(-1))+9)%10+(e.shiftKey?10:0),button=$("hotbar").children[n];if(n<(state?.talents?.length || 0)&&button&&!button.disabled){e.preventDefault();button.click();}}
   });
   window.addEventListener("resize",()=>{if(state) renderHUD(state,(state.map || []).map(r=>Array.from(r)));});
   window.addEventListener('tome-runtime-failed',()=>freezeView('内核退出或连接失效；显示最后已确认的旧状态，操作已锁止'));
-  window.addEventListener('tome-stop-automation',()=>{generation++;epoch++;targeting=null;gridAiming=false;});
+  window.addEventListener('tome-stop-automation',()=>{generation++;epoch++;clearAim();});
   window.addEventListener('tome-session-state',e=>display(e.detail));
   if(typeof ResizeObserver==="function") new ResizeObserver(()=>{if(state) drawMap(state,(state.map || []).map(r=>Array.from(r)));}).observe(canvas);
 }

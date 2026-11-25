@@ -57,7 +57,7 @@ local function prepare(seed, fixture, restoring)
         local args,n={...},select('#',...)
         for i=1,n do if type(args[i])=='table' and args[i].is_tstring then args[i]=args[i]:toString() end end
         local t={str=require('localization').format(fmt,unpack(args,1,n))}
-        logs[#logs+1]=t; if #logs>500 then table.remove(logs,1) end
+        logs[#logs+1]=t
     end
     game.logNewest=function() local l=logs[#logs]; if l then return l.str,l end end
     game.logRollback=function(l) while #logs>0 and logs[#logs]~=l do logs[#logs]=nil end end

@@ -34,7 +34,7 @@ async function start(config={}){
  collectDownFacts(session.combatFacts,session.bridge.state());
  session.suspended=config.suspended===true;initializationMs=performance.now()-began;
 }
-function view(){const s=session.bridge.state();return {...s,build_id:recorder.build,session_suspended:session.suspended,capabilities:session.suspended?{}:s.capabilities};}
+function view(){const b=session.bridge,s=b.state();return {...s,build_id:recorder.build,session_suspended:session.suspended,battle_log:b.caps?.methods?.battle_log===true && !b.locked,capabilities:session.suspended?{}:s.capabilities};}
 let queue=Promise.resolve();
 self.onmessage=({data})=>{queue=queue.then(async()=>{
  const timing={};
@@ -69,7 +69,24 @@ self.onmessage=({data})=>{queue=queue.then(async()=>{
    const preview=await kernel.rpc('loot_preview',{},session.bridge.generation);
    out={status:200,body:{...preview,view:view()}};
   }
+  else if(data.path==='/api/battle_log'){
+   const b=session.bridge;
+   if(b.locked || b.caps?.methods?.battle_log!==true)out={status:409,body:{error:'战斗日志当前不可用'}};
+   else{
+    try{out={status:200,body:await b.rpc('battle_log',data.body||{},b.generation)};}
+    catch(e){if(e.outcome!=='rejected')throw e;out={status:400,body:{error:e.message}};}
+   }
+  }
   else if(session.suspended)out={status:409,body:{error:'战局已暂挂，等待宿主恢复'}};
+  else if(data.path==='/api/target_preview'){
+   const b=session.bridge, params=data.body;
+   if(b.locked || !params || params.revision!==b.revision)out={status:409,body:{error:'stale preview'}};
+   else{
+    const {revision,...target}=params;
+    try{out={status:200,body:await b.rpc('target_preview',target,b.generation)};}
+    catch(e){if(e.outcome!=='rejected')throw e;out={status:400,body:{error:e.message}};}
+   }
+  }
   else if(data.path==='/api/inspect')out=await session.execute('inspect',data.body);
   else if(data.path==='/api/command')out=await session.execute('command',data.body);
   else out={status:404,body:{error:'unknown path'}};

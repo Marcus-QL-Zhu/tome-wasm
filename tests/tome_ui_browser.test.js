@@ -59,7 +59,7 @@ test("equipment and unknown resource maximum survive repeated display", async()=
     assert.match(await page.locator(".skill").first().getAttribute("title"),/伤害 12\n第二行 3/);
     assert.doesNotMatch(await page.locator(".skill").first().getAttribute("title"),/#{bold}#|#B4B4B4#/);
     await page.evaluate(s=>display({...s,enemies:[],events:["#{bold}#受伤 #B4B4B4#12#LAST#\n下一行 3"]}),state);
-    assert.equal(await page.locator("#melee").getAttribute("title"),"无可见目标");
+    assert.equal(await page.locator("#melee").count(),0);
     assert.equal(await page.locator("#events").innerText(),"受伤 12\n下一行 3");
     assert.equal(await page.locator(".equipment").evaluate(e=>e.open),true);
     for(const size of [{width:1280,height:800},{width:1920,height:1080}]){
@@ -114,7 +114,7 @@ test("formal initial observer images load from the local asset manifest", async(
       skills:[...el.children].map(button=>({label:button.getAttribute("aria-label"),title:button.title,key:button.getAttribute("aria-keyshortcuts")}))
     }));
     assert.ok(narrow.skills.length>20);
-    assert.ok(narrow.scrollWidth<=narrow.width);
+    assert.ok(narrow.scrollWidth>narrow.width);
     assert.equal(narrow.rows.length,2);
     assert.ok(narrow.skills.every(item=>item.label && item.title));
     assert.equal(narrow.skills[0].key,"1");
