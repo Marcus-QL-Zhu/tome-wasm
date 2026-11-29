@@ -108,12 +108,6 @@ function M.export(roots,registry,existing_writer,options)
       if o.short_name=='formal-squad' then
        assert(require('formal_factory').is_bound_formal_lists(o),'unrecognized formal zone closure');filter(o,{'embed_lists'})
       end
-      -- The native Zone saver omits these definitions to rebuild them at load.
-      -- Retain the existing objects so checkpoint restore allocates no new UIDs.
-      if require('native_zone').is_temporary(o) then
-       assert(not o.embed_lists,'unexpected temporary Zone lists')
-       filter(o,{}, {'npc_list','grid_list','object_list','trap_list'})
-      end
      end
      local cursor
      if cname=='engine.Level' and o._native_parked_cursor and o._native_parked_cursor~=o.last_iteration then o._native_parked_cursor=nil end

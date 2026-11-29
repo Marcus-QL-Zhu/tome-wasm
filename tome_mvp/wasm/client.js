@@ -23,14 +23,77 @@
   }
   const r=await raw('/api/bootstrap',config);if(r.status!==200)throw Error(r.body.error);return r;
  })();
- function chooseLoot(items,coins=0){
+ function chooseLoot(items,coins=0,party=[]){
   if(!items.length&&!coins)return Promise.resolve([]);
   return new Promise(resolve=>{
    const dialog=document.createElement('dialog');
    dialog.className='battle-loot';dialog.setAttribute('aria-label','离图战利品');
    const make=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
-   const close=value=>{window.campaignItemTooltip?.close();dialog.close();dialog.remove();resolve(value);};
+   const controller=new AbortController(),{signal}=controller;
+   const close=value=>{controller.abort();dialog.close();dialog.remove();resolve(value);};
    const title=make('h2','离图战利品'),list=make('table'),summary=make('p'),review=make('div'),actions=make('div');
+   const heading=make('div'),tabs=make('div'),layout=make('div'),scroll=make('div'),detail=make('aside');
+   heading.className='battle-loot-heading';
+   tabs.className='member-tabs';tabs.setAttribute('role','group');tabs.setAttribute('aria-label','选择对比队员');
+   layout.className='battle-loot-layout';scroll.className='battle-loot-list';detail.className='battle-loot-detail';
+   detail.setAttribute('aria-label','装备详情');detail.tabIndex=0;
+   scroll.append(list);layout.append(scroll,detail);heading.append(title);
+   if(items.length&&party.length)heading.append(tabs);
+   let actor=party[0]?.id,selected=items[0],held=false,revision=0;
+   const comparisonCache=new Map();
+   async function showDetail(){
+    const current=++revision,item=selected;
+    if(!item)return;
+    const name=make('strong',item.name+(item.relic?' · 遗物':''));
+    name.className='battle-loot-detail-title';
+    const color=item.relic?'#ff3434':/^#[0-9a-f]{6}$/i.test(item.color)?item.color.toLowerCase():'#ffffff';
+    name.dataset.rarity=color;name.style.setProperty('--item-rarity',color);
+    detail.replaceChildren(name);detail.scrollTop=0;
+    const normal=()=>make('div',item.description||'暂无详情。');
+    if(!held||!actor){detail.append(normal());return;}
+    const result=make('div','正在读取装备对比…');detail.append(result);
+    try{
+     const key=JSON.stringify([actor,item.uid]);
+     let sections=comparisonCache.get(key);
+     if(!sections){
+      const response=await raw('/api/loot_comparison',{actor_id:actor,uid:item.uid});
+      if(response.status!==200)throw Error();
+      sections=response.body.sections;comparisonCache.set(key,sections);
+     }
+     if(current!==revision||signal.aborted)return;
+     if(!sections.length){result.textContent='对应槽位没有可对比的装备。';detail.append(normal());return;}
+     result.replaceChildren(...sections.map(section=>{
+      const box=make('section'),attributes=make('div');
+      box.append(make('strong',`对比 ${section.label}：${section.worn}`),attributes);
+      for(const {text,tone} of section.parts){
+       if(!tone){attributes.append(text);continue;}
+       const span=make('span',text);span.className='comparison-'+tone;attributes.append(span);
+      }
+      return box;
+     }));
+    }catch{if(current===revision&&!signal.aborted){result.textContent='暂时无法读取装备对比。';detail.append(normal());}}
+   }
+   function select(item,ctrlKey=held){
+    if(item===selected&&ctrlKey===held)return;
+    selected=item;held=ctrlKey;void showDetail();
+   }
+   function updateTabs(){
+    for(const button of tabs.children){
+     const active=button.dataset.actor===actor;
+     button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));
+    }
+   }
+   for(const member of party){
+    const tab=make('button',(member.name||'').replace(/[·•・．.\s_-]+[0-9]+$/u,'').trim()||'未命名成员');
+    tab.className='member-tab';tab.type='button';tab.dataset.actor=member.id;
+    tab.onclick=event=>{actor=member.id;held=event.ctrlKey;updateTabs();void showDetail();};
+    tabs.append(tab);
+   }
+   updateTabs();
+   const track=active=>{if(held!==active){held=active;void showDetail();}};
+   window.addEventListener('keydown',event=>track(event.ctrlKey),{signal});
+   window.addEventListener('keyup',event=>track(event.ctrlKey),{signal});
+   window.addEventListener('blur',()=>track(false),{signal});
    summary.setAttribute('aria-live','polite');
    const head=make('tr');for(const label of ['保留','图标','装备','转化金币'])head.append(make('th',label));list.append(head);
    const currency=cents=>((cents||0)/100).toLocaleString('zh-CN',{maximumFractionDigits:2});
@@ -49,35 +112,30 @@
     if(item.relic)label.classList.add('battle-loot-relic');
     else if(/^#[0-9a-f]{6}$/i.test(item.color))label.style.color=item.color;
     name.append(label);
-    const shared=window.campaignItemTooltip;
-    if(shared){
-     const details={name:item.name,description:item.description,relic_id:item.relic||undefined};
-     shared.attach(art,details);shared.attach(label,details);
-    }else{
-     const tip=make('div',item.description||'暂无详情。');tip.className='battle-loot-tip';tip.hidden=true;
-     let pinned=false;
-     const show=()=>{tip.hidden=false;};
-     const hide=()=>{tip.hidden=!pinned;};
-     for(const target of [art,label]){
-      target.addEventListener('pointerenter',show);target.addEventListener('pointerleave',hide);
-     }
-     label.onfocus=show;label.onblur=hide;
-     label.onclick=()=>{pinned=!pinned;tip.hidden=!pinned;};
-     name.append(tip);
+    for(const target of [art,label]){
+     target.onpointerenter=()=>select(item);
+     target.onclick=event=>select(item,event.ctrlKey);
     }
+    label.onfocus=()=>select(item);
     row.append(pick,art,name,price);list.append(row);
     return choice;
    });
    const primary=make('button','转化并关闭'),cancel=make('button','返回战斗');
    const confirm=make('button',items.length?'确认转化':'确认返回'),back=make('button','返回');
-   primary.onclick=()=>{window.campaignItemTooltip?.close();list.hidden=true;actions.hidden=true;review.hidden=false;back.focus();};
+   primary.onclick=()=>{layout.hidden=true;tabs.hidden=true;actions.hidden=true;review.hidden=false;back.focus();};
    cancel.onclick=()=>close(null);
-   back.onclick=()=>{review.hidden=true;actions.hidden=false;list.hidden=false;primary.focus();};
+   back.onclick=()=>{review.hidden=true;actions.hidden=false;layout.hidden=false;tabs.hidden=false;primary.focus();};
    confirm.onclick=()=>close(choices);
    review.hidden=true;review.append(make('p','按上述选择结算并返回跑团？'),confirm,back);
    actions.append(primary,cancel);
    dialog.oncancel=event=>{event.preventDefault();if(!review.hidden)back.click();else close(null);};
-   update();dialog.append(title,...(items.length?[list]:[]),summary,actions,review);document.body.append(dialog);dialog.showModal();
+   update();
+   dialog.append(heading);
+   if(items.length){
+    dialog.append(make('p',party.length?'悬停或点击装备查看详情，按住 Ctrl 对比已穿戴装备，括号内为变化值。':'悬停或点击装备查看详情。'),layout);
+    void showDetail();
+   }
+   dialog.append(summary,actions,review);document.body.append(dialog);dialog.showModal();
   });
  }
  window.tomeTransport={request:async(url,options={})=>{
@@ -113,7 +171,7 @@
     if(preview.status!==200 || preview.body.available){
      if(preview.status===200){
       window.dispatchEvent(new CustomEvent('tome-session-state',{detail:preview.body.view}));
-      lootChoices=await chooseLoot(preview.body.items,preview.body.coin_cents);
+      lootChoices=await chooseLoot(preview.body.items,preview.body.coin_cents,preview.body.party);
      }
      if(preview.status!==200||lootChoices===null){
       const resumed=await raw('/api/continue_session');

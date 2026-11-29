@@ -3,9 +3,7 @@ local M={}
 function M.party(state)
  local result,seen={},{}
  for _,list in ipairs({state.allies,state.game.party and state.game.party.m_list or {}})do
-  for _,a in ipairs(list)do
-   if not seen[a] and (not state._plane_origin or state.game.level:hasEntity(a)) then seen[a]=true;result[#result+1]=a end
-  end
+  for _,a in ipairs(list)do if not seen[a]then seen[a]=true;result[#result+1]=a end end
  end
  table.sort(result,function(a,b)return a.uid<b.uid end)
  return result

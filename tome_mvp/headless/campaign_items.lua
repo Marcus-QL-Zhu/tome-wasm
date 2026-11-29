@@ -97,6 +97,37 @@ local function locate(state,id)
  end
  return result
 end
+local rarity_colors={
+ common='#ffffff',green='#00ff80',blue='#0080ff',purple='#8d55ff',rare='#fa8072',randart='#ff7700',
+}
+local function generate_grant(prototype,rarity)
+ local zone,level=game.zone,game.level
+ local function finish(filter) return zone:finishEntity(level,'object',prototype,filter) end
+ -- Preserve the meaning of pre-existing serialized requests. New callers send "random".
+ if rarity==nil or rarity=='common' then return finish(-1000) end
+ if rarity=='random' then return finish() end
+ if rarity=='rare' or rarity=='randart' then
+  if not prototype.randart_able then return end
+  local base=finish({keep_egos=true,ego_chance=-1000})
+  local lev=math.max(1,zone:level_adjust_level(level,zone,'object'))
+  if rarity=='rare' then
+   return game.state:entityFilterPost(zone,level,'object',base,{random_object={lev=lev}})
+  end
+  return game.state:generateRandart{base=base,lev=lev}
+ end
+ if not prototype.egos then return end
+ -- Use the engine's loot recipes for normal, greater and double-greater egos.
+ local greater={properties={'greater_ego'}}
+ local normal={not_properties={'greater_ego'}}
+ local tries=rarity=='green' and {normal} or (rarity=='blue' and {greater} or {greater,greater})
+ local expected=assert(rarity_colors[rarity])
+ local visual=require('visual_metadata')
+ for _=1,32 do
+  local candidate=finish({tries=tries})
+  if candidate and visual.item_color(candidate,true)==expected then return candidate end
+ end
+end
+
 function M.apply(state,world_id,req)
  if type(req)=='table' and type(req.operation)=='string' and req.operation:match('^company_') then
   assert(state._dm_items_world==world_id,'native inventory world mismatch')
@@ -143,7 +174,8 @@ function M.apply(state,world_id,req)
   else
   assert(req.source_location==nil and not state._dm_item_ids[req.item_id] and not locate(state,req.item_id),'item identity already used')
   local spec=req.item_spec
-  keys(spec,{prototype=true,history_ref=true,history_hash=true,history_type=true,history_subtype=true})
+  keys(spec,{prototype=true,history_ref=true,history_hash=true,history_type=true,history_subtype=true,rarity=true})
+  assert(spec.rarity==nil or spec.rarity=='random' or rarity_colors[spec.rarity],'invalid item rarity')
   assert(text(spec.prototype),'invalid prototype')
   assert((spec.history_ref==nil and spec.history_hash==nil and spec.history_type==nil and spec.history_subtype==nil) or (text(spec.history_ref) and text(spec.history_hash) and text(spec.history_type) and text(spec.history_subtype)),'invalid history binding')
   if spec.prototype=='ordinary document' then require('project_items').install(game.zone.object_list) end
@@ -156,7 +188,13 @@ function M.apply(state,world_id,req)
   assert(not prototype.unique and not prototype.artifact,'native unique prototype unsupported')
   local inv=assert(a:getInven(a.INVEN_INVEN),'bag missing')
   assert(#inv<inv.max,'bag full')
-  local o=assert(game.zone:finishEntity(game.level,'object',prototype,-1000),'native construction failed')
+  local o=generate_grant(prototype,spec.rarity)
+  local color=o and require('visual_metadata').item_color(o,true)
+  if spec.rarity and (not o or (spec.rarity~='random' and color~=rarity_colors[spec.rarity])) then
+   return json.object({action_id=req.action_id,operation='add',item_id=req.item_id,actor_id=req.actor_id,
+      status='rejected',reason='rarity_unavailable'})
+  end
+  assert(o,'native construction failed')
   assert(o.uid and o:getNumber()==1,'unsupported quantity')
   o._dm_item_id=req.item_id;o._dm_world_id=world_id;o._dm_history_ref=spec.history_ref;o._dm_history_hash=spec.history_hash
   o:identify(true)
@@ -164,7 +202,11 @@ function M.apply(state,world_id,req)
   assert(added and locate(state,req.item_id),'native add not retained')
   state._dm_item_ids[req.item_id]=true
   state._dm_item_objects[req.item_id]=o
-  result=json.object({action_id=req.action_id,operation='add',item_id=req.item_id,uid=o.uid,actor_id=req.actor_id,prototype=spec.prototype,history_ref=spec.history_ref or json.null,history_hash=spec.history_hash or json.null})
+  local resolved
+  if spec.rarity then
+   for rarity,rgb in pairs(rarity_colors) do if color==rgb then resolved=rarity;break end end
+  end
+  result=json.object({action_id=req.action_id,operation='add',item_id=req.item_id,uid=o.uid,actor_id=req.actor_id,prototype=spec.prototype,history_ref=spec.history_ref or json.null,history_hash=spec.history_hash or json.null,rarity=resolved,color=spec.rarity and color or nil})
   end
  else
   assert(req.item_spec==nil and req.source_location==nil,'unexpected item spec')
@@ -658,7 +700,7 @@ function M.loot_preview(state)
  for _,entry in ipairs(items)do
   local o=entry.object
   local relic,value,locked=loot_terms(state.player,o)
-  local rgb=o:getDisplayColor()
+  local color=require('visual_metadata').item_color(o)
   local ok,description=pcall(function()
    return require('localization').description(tostring(o:getDesc({no_compare=true},nil,true,state.player)),o)
   end)
@@ -666,7 +708,7 @@ function M.loot_preview(state)
     uid=o.uid,name=tostring(o:getName{do_color=false}):gsub('#[%w_]+#',''),count=o:getNumber(),
     type=o.type,icon=require('visual_metadata').icon(o.image),
     description=ok and description:gsub('#UID:[^#]+#',''):gsub('#[%w_]+#',''):sub(1,12000) or '',
-    color=string.format('#%02x%02x%02x',rgb[1],rgb[2],rgb[3]),
+    color=color,
     relic=relic,locked=locked,transmo_cents=value or json.null})
  end
  return candidates,coin_value(money)

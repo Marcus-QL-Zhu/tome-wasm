@@ -43,4 +43,8 @@ function M.actor(actor,is_party)
  for _,key in ipairs({'display_x','display_y','display_w','display_h'}) do if type(display[key])=='number' then out[key]=display[key] end end
  return json.object(out)
 end
+function M.item_color(object, identified)
+ local rgb=object:getDisplayColor(identified)
+ return string.format('#%02x%02x%02x',rgb[1],rgb[2],rgb[3])
+end
 return M

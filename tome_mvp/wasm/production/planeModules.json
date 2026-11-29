@@ -1,0 +1,21 @@
+{
+  "ensure_ascii": true,
+  "compact": false,
+  "modules": {
+    "worker.lua": "overlays/planeModules/worker.lua",
+    "content_policy.lua": "overlays/planeModules/content_policy.lua",
+    "native_zone.lua": "overlays/planeModules/native_zone.lua",
+    "native_save_partition_scene.lua": "overlays/planeModules/native_save_partition_scene.lua",
+    "units.lua": "overlays/planeModules/units.lua",
+    "native_control.lua": "overlays/planeModules/native_control.lua",
+    "native_function_env.lua": "overlays/planeModules/native_function_env.lua",
+    "native_actions.lua": "overlays/planeModules/native_actions.lua",
+    "headless_visuals.lua": "overlays/planeModules/headless_visuals.lua",
+    "native_catalog_anchor.lua": "overlays/planeModules/native_catalog_anchor.lua",
+    "native_save_partition.lua": "overlays/planeModules/native_save_partition.lua",
+    "rescue.lua": "overlays/planeModules/rescue.lua",
+    "campaign_items.lua": "overlays/planeModules/campaign_items.lua",
+    "campaign_loadout.lua": "overlays/planeModules/campaign_loadout.lua",
+    "visual_metadata.lua": "overlays/planeModules/visual_metadata.lua"
+  }
+}

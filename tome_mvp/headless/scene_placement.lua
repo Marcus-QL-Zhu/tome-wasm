@@ -22,6 +22,11 @@ function M.rooms(state)
  end end
  local has_doors=false
  for y=0,map.h-1 do for x=0,map.w-1 do local g=map(x,y,state.Map.TERRAIN);if g and (g.door_opened or g.door_closed)then has_doors=true end end end
+ if map._dm_map_kind=='indoor' then
+  for y=0,map.h-1 do for x=0,map.w-1 do if pass(state,x,y)then labels[x+y*map.w+1]=1 end end end
+  map._dm_rooms={mode='native',labels=labels,rooms={{id=1,source='native'}}}
+  return map._dm_rooms
+ end
  if not native and (map._dm_map_kind=='forest' or not has_doors) then
   map._dm_rooms={mode='outdoor_visibility',labels=labels,rooms={}}
   return map._dm_rooms
@@ -189,6 +194,8 @@ function M.apply(state,op)
     source_mode='native',stats={},talents={},race=birth.race,subrace=birth.subrace,class=birth.class,
     subclass=birth.subclass,sex=birth.sex})
    roster.equip_auto(actor)
+   actor.ai=actor.ai or 'improved_tactical'
+   actor.ai_state.ai_move=actor.ai_state.ai_move or 'move_complex'
   else
   local ok,prototypes=pcall(list,source)
   local prototype=ok and prototypes[key]

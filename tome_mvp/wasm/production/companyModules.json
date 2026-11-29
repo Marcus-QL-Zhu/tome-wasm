@@ -1,0 +1,32 @@
+{
+  "ensure_ascii": true,
+  "compact": false,
+  "modules": {
+    "worker.lua": "overlays/companyModules/worker.lua",
+    "scene_placement.lua": "overlays/companyModules/scene_placement.lua",
+    "local_area.lua": "overlays/companyModules/local_area.lua",
+    "native_save_partition_scene.lua": "overlays/companyModules/native_save_partition_scene.lua",
+    "native_partition_store.lua": "overlays/companyModules/native_partition_store.lua",
+    "campaign_transition.lua": "overlays/companyModules/campaign_transition.lua",
+    "campaign_items.lua": "overlays/companyModules/campaign_items.lua",
+    "campaign_loadout.lua": "overlays/companyModules/campaign_loadout.lua",
+    "campaign_wipeout.lua": "overlays/companyModules/campaign_wipeout.lua",
+    "rescue.lua": "overlays/companyModules/rescue.lua",
+    "character_editor.lua": "overlays/companyModules/character_editor.lua",
+    "company_roster.lua": "overlays/companyModules/company_roster.lua",
+    "dm_native.lua": "overlays/companyModules/dm_native.lua",
+    "dm_progression.lua": "overlays/companyModules/dm_progression.lua",
+    "formal_roster.lua": "overlays/companyModules/formal_roster.lua",
+    "content_policy.lua": "overlays/companyModules/content_policy.lua",
+    "native_control.lua": "overlays/companyModules/native_control.lua",
+    "native_dialogs.lua": "overlays/companyModules/native_dialogs.lua",
+    "native_inputs.lua": "overlays/companyModules/native_inputs.lua",
+    "formal_map.lua": "overlays/companyModules/formal_map.lua",
+    "formal_scene.lua": "overlays/companyModules/formal_scene.lua",
+    "formal_factory.lua": "overlays/companyModules/formal_factory.lua",
+    "native_zone.lua": "overlays/companyModules/native_zone.lua",
+    "native_function_env.lua": "overlays/planeModules/native_function_env.lua",
+    "headless_visuals.lua": "overlays/companyModules/headless_visuals.lua",
+    "native_partition_transfer.lua": "overlays/companyModules/native_partition_transfer.lua"
+  }
+}

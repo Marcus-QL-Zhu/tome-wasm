@@ -353,7 +353,7 @@ local function observe()
         result.capabilities.return_control=false
         result.capabilities.rescue_start=false
     end
-    if result.capabilities.rescue_start then
+    if map and result.capabilities.rescue_start then
         local targets=json.array()
         for _,ally in ipairs(state.allies) do
             if ally~=p and rescue.is_down(ally) then
@@ -1137,7 +1137,7 @@ while true do
                     g.zone=zone;g.level=slot.level
                     local captured={};g:onTickEndCapture(captured)
                     local ok,value=xpcall(function()
-                        local result=require('campaign_items').apply(state,req.params.world_id,reqitem)
+                        local result=require('campaign_items').apply(state,req.params.world_id,reqitem);if result.status=='rejected' then return result end
                         local owned,actor={},nil
                         if reqitem.operation=='prepare_craft' then
                             for _,item in ipairs(result.adopted)do owned[assert(state._dm_item_objects[item.item_id])]=true end

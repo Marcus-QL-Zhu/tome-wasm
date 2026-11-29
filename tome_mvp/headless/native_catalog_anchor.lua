@@ -128,7 +128,6 @@ function M.freeze()
 end
 
 local unsafe={_G=true,getfenv=true,setfenv=true,debug=true,load=true,loadstring=true,loadfile=true,dofile=true,module=true}
-local builtin_type=type
 local function external_live(tag)
  local where,name=tag:match('^([^/]+)/(.*)$')
  if where=='global' then return name=='_G' and _G or rawget(_G,name) end
@@ -218,31 +217,18 @@ local function signature(s,root)
    end
    local names=ordered(uses);check(names,'invalid global binding')
    for _,n in ipairs(names) do
+    check(uses[n]=='read' and not unsafe[n],'unsupported global access '..n)
     local env=row.env
-     -- Frozen damDesc shadows the name type and reads only _G.type.
-     local damage_type=n=='_G' and info.source=='@/data/talents.lua' and
-      info.linedefined==100 and info.lastlinedefined==142 and ordinal==1
-     check(uses[n]=='read' and (not unsafe[n] or damage_type),'unsupported global access '..n..' at '..info.source..':'..info.linedefined)
-     local e=s.envs[env]
-     local raw=rawget(env,n)
-     if env~=_G then
-      check(e and rawequal(e.mt,debug.getmetatable(env)),'changed loader environment')
-      if e.mt then check(rawequal(e.fallback,rawget(e.mt,'__index')) and rawequal(e.write,rawget(e.mt,'__newindex')),'changed loader lookup') end
-      check(rawequal(raw,e.fields[n]),'private environment changed: '..n)
-     end
-     if damage_type then
-      local global=raw
-      if global==nil and e and e.fallback==_G and not e.write then global=rawget(_G,n) end
-      check(rawequal(global,_G) and rawequal(rawget(_G,'type'),builtin_type),'damage type intrinsic changed')
-      emit('intrinsic/type')
-     else
-      emit('read/'..n)
-      if env==_G then emit('global-lookup')
-      elseif raw==nil then
-       check(e.fallback==_G and not e.write,'unknown fallback for '..n);emit('global-lookup')
-      elseif rawequal(raw,rawget(_G,n)) and s.external[raw] then emit('named-global/'..n)
-      else binding(raw) end
-     end
+    emit('read/'..n)
+    if env==_G then emit('global-lookup') else
+     local e=s.envs[env];check(e and rawequal(e.mt,debug.getmetatable(env)),'changed loader environment')
+     if e.mt then check(rawequal(e.fallback,rawget(e.mt,'__index')) and rawequal(e.write,rawget(e.mt,'__newindex')),'changed loader lookup') end
+     local raw=rawget(env,n);check(rawequal(raw,e.fields[n]),'private environment changed: '..n)
+     if raw==nil then
+      check(e.fallback==_G and not e.write,'unknown fallback for '..n);emit('global-lookup')
+     elseif rawequal(raw,rawget(_G,n)) and s.external[raw] then emit('named-global/'..n)
+     else binding(raw) end
+    end
    end
    emit('/function')
   end
@@ -256,9 +242,7 @@ function M.identify(v)
  local loc=s.locations[v];if not loc then return nil end
  local root=loc.root
  check(rawequal(target(s,root.kind,root.key,loc.path),v),'catalog member identity changed')
- local ok,witness=pcall(signature,s,v)
- if not ok then fail(root.kind..'/'..tostring(root.key)..'/'..loc.path..': '..tostring(witness)) end
- return root.kind,root.key,loc.path,witness
+ return root.kind,root.key,loc.path,signature(s,v)
 end
 function M.resolve(kind,key,path,witness)
  local s=state;check(s and type(key)=='string' and #key<=256 and type(witness)=='string' and #witness<=512*1024,'invalid anchor')

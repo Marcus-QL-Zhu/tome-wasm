@@ -2,13 +2,12 @@
 from pathlib import Path
 import hashlib
 import json
-import os
 import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "artifacts/tome-headless-build-20261109"
-RUNTIME = Path(os.environ.get("TOME_RUNTIME", BASE / "runtime")).resolve()
+RUNTIME = BASE / "runtime"
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else BASE / "windows-build"
 load = RUNTIME / "tome/mod/load.lua"
 raw = load.read_bytes()

@@ -210,7 +210,7 @@ $("newer_battle_log").onclick=()=>{if(battleLogPage)void loadBattleLog(Math.min(
 $("latest_battle_log").onclick=()=>void loadBattleLog();
 async function observe(){
   try {
-    const r=await fetch("/api/state",{cache:"no-store"});
+    const r=await window.tomeTransport.request("/api/state",{cache:"no-store"});
     if(!r.ok) throw Error("原生服务不可用，战斗状态未知");
     display(await r.json());
   } catch(e) {
@@ -222,7 +222,7 @@ function command(payload, expectedEpoch=epoch, expectedGeneration=null){
   const task = queue.then(async()=>{
     if (expectedEpoch !== epoch || (expectedGeneration !== null && expectedGeneration !== generation)) return;
     if (!state) throw Error("尚未连接");
-    const r=await fetch("/api/command",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,revision:state.revision})});
+    const r=await window.tomeTransport.request("/api/command",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,revision:state.revision})});
     const body=await r.json();
     if (!r.ok) { const error=Error(body.error || "操作失败"); error.status=r.status; if(r.status>=500) freezeView(error.message); else {try {await observe();} catch {}} throw error; }
     display(body);
@@ -672,7 +672,7 @@ if(typeof document.addEventListener==="function") {
         generation++;epoch++;await command({type:'pause'});
         if(state.stale || scene!==state.generation)return;
       }
-      const response=await fetch('/api/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:actor.id})});
+      const response=await window.tomeTransport.request('/api/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:actor.id})});
       const sheet=await response.json();
       if(token!==inspectionToken || scene!==state.generation || state.stale)return;
       if(!response.ok)throw Error(sheet.error || '无法查看');

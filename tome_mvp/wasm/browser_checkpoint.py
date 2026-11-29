@@ -10,14 +10,29 @@ def wire(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
-def retain_submission(database, encoded):
+COMPACT_RECEIPT_PREFIX = '{"checkpoint_receipt_version":1,'
+
+
+def submission_digest(request):
+    original = {key: value for key, value in request.items() if key != 'snapshot'}
+    return hashlib.sha256(wire(original).encode('utf8')).hexdigest()
+
+
+def compact_receipt_request(original_digest, raw):
+    return wire({'checkpoint_receipt_version': 1, 'original_sha256': original_digest,
+                 'request_sha256': hashlib.sha256(raw).hexdigest()})
+
+
+def compact_receipt_matches(stored, raw, *, has_snapshot):
+    key = 'request_sha256' if has_snapshot else 'original_sha256'
+    return json.loads(stored)[key] == hashlib.sha256(raw).hexdigest()
+
+
+def retain_submission(database, original_digest, raw):
     """Keep the original submission even if validation or SQLite commit fails."""
-    raw = encoded.encode('utf8')
     folder = Path(database).parent / 'checkpoint-submissions'
     folder.mkdir(mode=0o700, exist_ok=True)
-    request = json.loads(encoded)
-    original = {k: v for k, v in request.items() if k != 'snapshot'}
-    target = folder / (hashlib.sha256(wire(original).encode('utf8')).hexdigest() + '.json')
+    target = folder / (original_digest + '.json')
     if target.exists():
         if target.read_bytes() != raw:
             raise ValueError('checkpoint submission digest conflict')
@@ -40,20 +55,41 @@ def retain_submission(database, encoded):
             os.unlink(name)
 
 
-def restore_submission(database, request):
+def restore_submission(database, request, original_digest):
     """An old page may retry its exact request after its snapshot was retained."""
-    if 'snapshot' in request:
-        return request
-    digest = hashlib.sha256(wire(request).encode('utf8')).hexdigest()
-    path = Path(database).parent / 'checkpoint-submissions' / (digest + '.json')
+    path = Path(database).parent / 'checkpoint-submissions' / (original_digest + '.json')
     if not path.is_file():
-        return request
+        return request, None
     if path.stat().st_size > 80 * 1024 * 1024:
         raise ValueError('retained checkpoint exceeds capacity')
-    saved = json.loads(path.read_text(encoding='utf8'))
+    raw = path.read_bytes()
+    saved = json.loads(raw)
     if {k: v for k, v in saved.items() if k != 'snapshot'} != request or 'snapshot' not in saved:
         raise ValueError('retained checkpoint request mismatch')
-    return saved
+    if wire(saved).encode('utf8') != raw:
+        raise ValueError('checkpoint submission digest conflict')
+    return saved, raw
+
+
+def _browser_view_digest(view):
+    # Digest the same canonical JSON as the browser. Python and ECMAScript
+    # spell some finite numbers differently even when the values are identical.
+    import subprocess
+    module=Path(__file__).with_name('battle_session.mjs')
+    program=(
+        "import {readFileSync} from 'node:fs';"
+        "import {pathToFileURL} from 'node:url';"
+        "const {digest}=await import(pathToFileURL(process.argv[1]));"
+        "process.stdout.write(await digest(JSON.parse(readFileSync(0,'utf8'))));"
+    )
+    try:
+        checked=subprocess.run(
+            ['node','--input-type=module','-e',program,str(module)],
+            input=wire(view).encode('utf8'),capture_output=True,check=True,timeout=12,
+        )
+    except (OSError,subprocess.SubprocessError) as error:
+        raise ValueError('browser snapshot digest verification unavailable') from error
+    return checked.stdout.decode('ascii')
 
 
 def accept_snapshot(db, battle_id, version, previous, incoming, snapshot):
@@ -75,6 +111,10 @@ def accept_snapshot(db, battle_id, version, previous, incoming, snapshot):
     base = archive.get('base', {})
     envelope = base.get('envelope', {})
     final = hashlib.sha256(wire(view).encode('utf8')).hexdigest()
+    claimed=archive.get('final')
+    if (claimed!=final and isinstance(claimed,str) and len(claimed)==64
+            and claimed==incoming.get('final')==envelope.get('final')):
+        final=_browser_view_digest(view)
     if (set(archive) != set(previous) or archive.get('format') != previous['format']
             or archive.get('build') != previous['build'] or archive.get('seed') != previous['seed']
             or archive.get('audit') != previous['audit'] or archive.get('events') != []

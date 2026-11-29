@@ -45,7 +45,7 @@ export class EngineBridge {
     caps.ai_config=declared.ai_config===true && this.boundary==='decision' && (observed.ai_config===true || s.ai_status==='running');
     caps.pause=!outside && methods.observe===true; caps.save=false; caps.load=false; caps.ai_template_save=false; caps.ai_template_load=false;
     caps.continue_pending=this.pending && methods.advance===true;
-    if(methods.target_preview===true) caps.native_aim=!outside && this.boundary==='decision';
+    if(methods.target_preview===true && !outside) caps.native_aim=this.boundary==='decision';
     if(['pending','input','await_input','terminal'].includes(this.boundary)) for(const k of ['move','navigate_start','navigate_step','wait','melee','ranged','talent','use_item','ai_step','native_control']) caps[k]=false;
     if(this.authorized && ('ai_epoch' in s) && s.ai_epoch!==this.authorizedAiEpoch) {this.revoke();this.reason='native_stop';}
     if ('ai_epoch' in s) this.aiEpoch=s.ai_epoch;

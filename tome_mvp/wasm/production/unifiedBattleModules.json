@@ -1,0 +1,14 @@
+{
+  "ensure_ascii": true,
+  "compact": false,
+  "modules": {
+    "worker.lua": "overlays/unifiedBattleModules/worker.lua",
+    "scene_placement.lua": "overlays/companyModules/scene_placement.lua",
+    "local_area.lua": "overlays/unifiedBattleModules/local_area.lua",
+    "native_save_partition_scene.lua": "overlays/unifiedBattleModules/native_save_partition_scene.lua",
+    "dm_transition.lua": "overlays/unifiedBattleModules/dm_transition.lua",
+    "campaign_transition.lua": "overlays/unifiedBattleModules/campaign_transition.lua",
+    "localization.lua": "overlays/unifiedBattleModules/localization.lua",
+    "json_validate.lua": "overlays/unifiedBattleModules/json_validate.lua"
+  }
+}

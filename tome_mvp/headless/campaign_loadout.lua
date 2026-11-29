@@ -194,14 +194,14 @@ function M.inventory(a)
    local ok,desc=pcall(function() return require('localization').description(tostring(o:getDesc({no_compare=true},nil,true,a)),o):gsub('#[%w_]+#','') end)
    out[#out+1]=json.object({item_id=o._dm_item_id or json.null,uid=o.uid,slot=def.short_name,pos=pos,
     name=tostring(o:getName{do_color=false}):gsub('#[%w_]+#',''),type=o.type or json.null,subtype=o.subtype or json.null,wear_slot=type(o.slot)=='string' and o.slot or json.null,
-    is_tinker=o.is_tinker and true or false,imbued=o.been_imbued and true or false,relic_id=o._dm_relic_id or json.null,
+    color=require('visual_metadata').item_color(o),is_tinker=o.is_tinker and true or false,imbued=o.been_imbued and true or false,relic_id=o._dm_relic_id or json.null,
     stack_uid=o.slot=='QUIVER' and base:getNumber()>1 and base.uid or nil,
     stack_count=o.slot=='QUIVER' and base:getNumber()>1 and base:getNumber() or nil,
     transmo_cents=slot==a.INVEN_INVEN and require('campaign_items').transmo_quote(a,o,
        not (o.slot=='QUIVER' and base==o and base:getNumber()>1)) or json.null,
     transmo_relic=not not (o._dm_relic_id or o.quest or o.plot),
     attachment=o.tinker and json.object({item_id=o.tinker._dm_item_id or json.null,uid=o.tinker.uid,
-      name=tostring(o.tinker:getName{do_color=false}),image=o.tinker.image,type=o.tinker.type,subtype=o.tinker.subtype}) or json.null,
+      name=tostring(o.tinker:getName{do_color=false}),color=require('visual_metadata').item_color(o.tinker),image=o.tinker.image,type=o.tinker.type,subtype=o.tinker.subtype}) or json.null,
     description=ok and desc:gsub('#UID:[^#]+#',''):sub(1,12000) or '',metrics=metrics,stacked=base~=o or base:getNumber()~=1})
    assert(#out<=2000,'native inventory too large')
   end) end end

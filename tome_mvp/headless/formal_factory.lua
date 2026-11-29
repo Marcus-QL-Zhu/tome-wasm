@@ -45,7 +45,7 @@ function M.new_zone(config)
 
  savefile_pipe.doLoad=function(_,_,kind) assert(kind=='zone'); return nil end
  Zone:setup{npc_class='mod.class.NPC',grid_class='mod.class.Grid',object_class='mod.class.Object',trap_class='mod.class.Trap',on_setup=function(z)
-  if config and config.zone then require('native_zone').configure(z,config.zone) end
+  if config and config.zone then require('native_zone').configure(z,config.zone,config.map) end
   game:applyDifficulty(z)
  end}
  Zone.check_filter=function(...) return game.state:entityFilter(...) end
@@ -55,7 +55,7 @@ function M.new_zone(config)
  Zone.post_filter=function(...) return game.state:entityFilterPost(...) end
  Zone.ego_filter=function(...) return game.state:egoFilter(...) end
  if config and config.zone then
-  local zone=Zone.new(require('native_zone').template(config.zone,config.map.kind))
+  local zone=M.load_zone(Zone,require('native_zone').template(config.zone,config.map.kind),config.map.style)
   for _,path in ipairs({'/data/general/grids/basic.lua','/data/general/grids/forest.lua'})do
    for key,value in pairs(Grid:loadList(path))do
     if type(key)=='string' and not zone.grid_list[key]then zone.grid_list[key]=value end
@@ -148,4 +148,15 @@ function M.install_object_resolver()
  Object._headless_resolve_installed=true
  end
 end
+-- Keep the saved Zone callbacks at their original source lines above.
+function M.load_zone(Zone,name,style)
+ if not style then return Zone.new(name) end
+ local prior=rawget(game.state,'alternateZone')
+ game.state.alternateZone=function()return 'DEFAULT' end
+ local ok,zone=xpcall(function()return Zone.new(name)end,debug.traceback)
+ rawset(game.state,'alternateZone',prior)
+ if not ok then error(zone,0)end
+ return zone
+end
+
 return M

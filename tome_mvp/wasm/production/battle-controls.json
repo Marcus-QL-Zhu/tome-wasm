@@ -1,0 +1,12 @@
+{
+  "ensure_ascii": true,
+  "compact": false,
+  "modules": {
+    "native_actions.lua": "overlays/battle-controls/native_actions.lua",
+    "native_inputs.lua": "overlays/battle-controls/native_inputs.lua",
+    "rescue.lua": "overlays/battle-controls/rescue.lua",
+    "scene.lua": "overlays/battle-controls/scene.lua",
+    "target_preview.lua": "overlays/battle-controls/target_preview.lua",
+    "worker.lua": "overlays/battle-controls/worker.lua"
+  }
+}

@@ -212,10 +212,10 @@ function M.transition(state,params)
   assert(not params.config,'existing area cannot be reconstructed')
  else
   local config=assert(params.config,'new area requires configuration')
-  assert(config.zone and config.map and config.map.size==64,'new area requires native 64x64 Zone')
+  assert(config.zone and config.map and (config.map.style or config.map.size==64),'new area requires native Zone')
   local count=config.zone.floor_count or 1
   assert(type(count)=='number' and count==math.floor(count) and count>=1 and count<=20,'invalid floor count')
-  assert(config.map.kind~='forest' or count==1,'forest must have one floor')
+  assert(config.map.style or config.map.kind~='forest' or count==1,'legacy forest must have one floor')
   area={floor_count=count,config=config,floors={}}
  end
  assert(index<=area.floor_count,'floor outside area')
@@ -333,7 +333,7 @@ function M.transition(state,params)
  state.map=map;state.enemies=slot.enemies;state.enemy=state.enemies[1];state.visual_emit=map.particleEmitter
  state.terrain_memory=slot.terrain_memory or {};state.navigation_memory=slot.navigation_memory or {};state.shared_seen=slot.shared_seen or {};state.visible={}
  slot.terrain_memory=state.terrain_memory;slot.navigation_memory=state.navigation_memory;slot.shared_seen=state.shared_seen
- state.last_action=nil;state.resolutions={}
+ if created and area.config.map.style then require('headless_visuals').dismiss_terminal(map) end;state.last_action=nil;state.resolutions={}
  map.clean_fov=true;state.player:doFOV()
  assert(g.turn==turn,'floor transition advanced time')
  return {area_id=params.area_id,floor=index,floor_count=area.floor_count,created=created,turn=g.turn}
@@ -451,7 +451,8 @@ function M.describe(state)
     floors[tostring(index)]=json.object({visited=true,last_departure_days=slot.last_departure_days or json.null})
    end
    areas[id]=json.object({floor_count=area.floor_count,floors=floors,tile_id=area.tile_id or json.null,
-    map_kind=area.config and area.config.map and area.config.map.kind or json.null})
+    map_kind=area.config and area.config.map and area.config.map.kind or json.null,
+    map_style=area.config and area.config.map and area.config.map.style or nil})
   end
  end
  return json.object({areas=areas,current_area=state._dm_current_area or json.null,

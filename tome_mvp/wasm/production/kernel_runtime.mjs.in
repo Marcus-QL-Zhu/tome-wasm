@@ -1,0 +1,208 @@
+const planeModules = __LUA_planeModules__;
+function installPlaneModules(mod) {
+ for(const [name,source] of Object.entries(planeModules))mod.FS.writeFile('/bundle/headless/'+name, source);
+ const patch=(path,needle,replacement)=>{
+  const s=mod.FS.readFile(path,{encoding:'utf8'});
+  if(s.includes(replacement))return;
+  if(s.split(needle).length!==2)throw Error('unexpected plane talent source: '+path);
+  mod.FS.writeFile(path,s.replace(needle,replacement));
+ };
+  for(const path of ['psionic/slumber','corruptions/shadowflame']){
+  patch('/bundle/tome/data/talents/'+path+'.lua',
+   'not (self.player and self.game_ender) then return nil end',
+   "not require('content_policy').plane_player(self) then return nil end");
+ }
+ const dream='/bundle/tome/data/talents/psionic/slumber.lua';
+ patch(dream,'if self:attr("is_psychic_projection") then if not silent',
+  'if not headless_plane_cast_allowed(self,t.id) then return false end; if self:attr("is_psychic_projection") then if not silent');
+ const fear='/bundle/tome/data/talents/corruptions/shadowflame.lua';
+ patch(fear,'return not (game.zone.is_demon_plane or game.zone.no_planechange)',
+  'return headless_plane_cast_allowed(self,t.id) and not (game.zone.is_demon_plane or game.zone.no_planechange)');
+ patch(fear,'return self.ai_target.actor and self.ai_target.actor.game_ender or self.sustain_talents[t.id] end',
+  'return self.sustain_talents[t.id] or (not game.party:hasMember(self) and self.ai_target.actor and self.ai_target.actor.game_ender) end');
+ // Keep the lore event and skip the desktop-only modal.
+ patch(fear,'game.party:learnLore("fearscape-entry")','game.party:learnLore("fearscape-entry", true)');
+ patch(dream,'game.party:learnLore("dreamscape-entry")','game.party:learnLore("dreamscape-entry", true)');
+
+}
+const files=__EXTERNAL_files__;
+// Appended to the locally generated installed-rule manifest by prepare_tome_dlc_probe.py.
+function mountDlc(mod) {
+ if(mod.installedDlcRules)return;
+ const fs=mod.FS;
+ for(const [path,src] of Object.entries(files)){
+  fs.mkdirTree(path.slice(0,path.lastIndexOf('/')));
+  fs.writeFile(path,src);
+ }
+ function insert(path,anchor,code){
+  const source=fs.readFile(path,{encoding:'utf8'});
+  if(source.split(anchor).length!==2)throw Error('unknown DLC bootstrap boundary: '+anchor);
+  fs.writeFile(path,source.replace(anchor,()=>code+anchor));
+ }
+ insert('/bundle/generated/probe.lua','    local function norm',`    for p,added in pairs(dofile("/dlc_directories.lua")) do
+        local names=list[p] or {};list[p]=names;local seen={}
+        for _,n in ipairs(names) do seen[n]=true end
+        for _,n in ipairs(added) do if not seen[n] then names[#names+1]=n end end
+        table.sort(names)
+    end
+`);
+ insert('/bundle/generated/probe.lua','    dofile("/engine/utils.lua")','    dofile("/dlc_loader.lua")\n');
+ insert('/bundle/generated/probe.lua','    dofile("/rules.lua")',`    package.loaded["engine.Module"]=setmetatable({}, {__index=function(_,k) error("unavailable desktop module operation "..k) end})
+    dofile("/dlc_hooks.lua")
+`);
+ // Addon startup registers display entities before the campaign is restored.
+ // Give these definitions their own UID range and retain the base game's cursor.
+ insert('/bundle/engine/engine/Entity.lua','function _M.native_uid_state()',`function _M.loadAddonDefinitions(load)
+    local gameplay_uid = next_uid
+    assert(gameplay_uid < 0x40000000 and not native_uid_restore)
+    next_uid = 0x40000000
+    load()
+    next_uid = gameplay_uid
+end
+`);
+ insert('/bundle/generated/rules.lua','require("mod.class.interface.ActorAI").AI_InitializeData()', `require("mod.class.interface.PartyLore"):loadDefinition("/data/lore/lore.lua")
+require("engine.Entity").loadAddonDefinitions(function() class:triggerHook{"ToME:load"} end)
+`);
+ mod.installedDlcRules=true;
+}
+
+const companyModules=__LUA_companyModules__;
+function installCompanyModules(mod){for(const[n,s]of Object.entries(companyModules))mod.FS.writeFile('/bundle/headless/'+n,s);}
+const vaultFiles=__EXTERNAL_vaultFiles__;
+const vaultDirectories=__EXTERNAL_vaultDirectories__;
+function installVaultRules(mod){const fs=mod.FS;for(const[p,s]of Object.entries(vaultFiles)){fs.mkdirTree(p.slice(0,p.lastIndexOf('/')));fs.writeFile(p,s);}const boot='/bundle/generated/probe.lua',anchor='    local function norm';const src=fs.readFile(boot,{encoding:'utf8'});if(src.split(anchor).length!==2)throw Error('unknown vault bootstrap boundary');fs.writeFile(boot,src.replace(anchor,()=>vaultDirectories+anchor));}
+// Narrow source-port compatibility. Native decisions and RNG stay unchanged.
+function installNativeZoneFixes(mod,{mission=false}={}){
+ const patch=(path,needle,replacement)=>{
+  const source=mod.FS.readFile(path,{encoding:'utf8'});
+  if(source.includes(replacement))return;
+  if(source.split(needle).length!==2)throw Error('unknown native Zone source site: '+path);
+  mod.FS.writeFile(path,source.replace(needle,replacement));
+ };
+ const traps='/bundle/tome/data/talents/cunning/traps.lua';
+ // LuaJIT accepts boolean %s arguments; the Lua 5.1 port requires tostring.
+ patch(traps,'range, tgt_dist, defense))','range, tgt_dist, tostring(defense)))');
+ patch(traps,'grid[1], grid[2], px, py, ok))','grid[1], grid[2], px, py, tostring(ok)))');
+ patch('/bundle/tome/mod/class/GameState.lua','b.on_melee_hit = {}',
+  "if headless_before_retal_clear then headless_before_retal_clear(b) end\n\t\t\t\tb.on_melee_hit = {}");
+ const trollDamage='self.inc_damage={[engine.DamageType.FIRE]=math.min(self.level*2,50),}';
+ patch('/bundle/tome/data/general/npcs/troll.lua',trollDamage,
+  'if headless_before_troll_damage_clear then headless_before_troll_damage_clear(self) end\n\t\t'+trollDamage);
+ if(mission){
+  const query=`elseif req.method=='scene_query' then
+        last_id=id
+        if not state then reject(id,'not_created')
+        elseif req.expected_generation~=generation then reject(id,'stale_generation')
+        else
+            local ok,result=xpcall(function() return require('scene_placement').query(state,req.params) end,debug.traceback)
+            if ok then reply(id,result)else print(tostring(result));reject(id,'scene_query_failed')end
+        end
+    elseif req.method=='content_catalog' then`;
+  patch('/bundle/headless/worker.lua',"elseif req.method=='content_catalog' then",query);
+  const line='for _,foe in ipairs(state.enemies) do if not foe.dead then return false end end';
+  patch('/bundle/headless/worker.lua',line,line+`\n    if state_fixture=='formal' and require('encounter_config') and require('encounter_config').zone then
+        for _,actor in pairs(state.game.level.entities)do
+            if not actor.dead and actor.life and actor.reactionToward and actor:reactionToward(state.player)<0 then return false end
+        end
+    end`);
+ }
+}
+
+const unifiedBattleModules=__LUA_unifiedBattleModules__;
+function installUnifiedBattle(mod){for(const[n,s]of Object.entries(unifiedBattleModules))mod.FS.writeFile('/bundle/headless/'+n,s);installNativeZoneFixes(mod,{mission:true});}
+import {validateObservation} from './engine_bridge.mjs';
+// Install on an initialized ToME Wasm module after the existing production overlays.
+export function installBestiary(module) {
+  const edit = (file, anchor, replacement) => {
+    const path = `/bundle/headless/${file}`;
+    const source = module.FS.readFile(path, {encoding: 'utf8'});
+    if (source.split(anchor).length !== 2) throw Error(`Incompatible bestiary base: ${file}`);
+    module.FS.writeFile(path, source.replace(anchor, () => replacement));
+  };
+  edit('scene_placement.lua', 'function M.validate_boss(id)', `
+function M.validate_boss(id)
+ local bestiary=require 'bestiary'
+ local category,template=source_id(id)
+ if bestiary.has_source(category) then
+  local row=bestiary.entry(template,category)
+  assert(row and not row.unique,'unsupported boss template')
+  return
+ end`);
+  edit('scene_placement.lua', ' if request.source then\n  local catalogue=json.array()', ` if not request.source then
+  result.enemy_sources,result.enemy_source_labels=require('bestiary').sources()
+ elseif require('bestiary').has_source(request.source) then
+  result.enemy_catalog=require('bestiary').catalog(request.source)
+ elseif request.source then
+  local catalogue=json.array()`);
+  edit('scene_placement.lua', '  local ok,prototypes=pcall(prototypes_for,source,key)\n  local prototype=ok and prototypes[key]', `  local prototypes,prototype
+  if require('bestiary').has_source(source) then
+   local row=require('bestiary').entry(key,source)
+   if row and row.unique then return reject('named_boss_disabled') end
+   prototype,prototypes=require('bestiary').template(key,source)
+  else
+   local ok
+   ok,prototypes=pcall(prototypes_for,source,key)
+   prototype=ok and prototypes[key]
+   if prototype and prototype.unique then return reject('named_boss_disabled') end
+  end`);
+  const listed="if type(key)=='string'and not key:match('^BASE_')and e.name then";
+  edit('scene_placement.lua',listed,"if type(key)=='string'and not key:match('^BASE_')and e.name and not e.unique then");
+  edit('scene_placement.lua', '  if not monster_categories[source]then\n   for name,entity in pairs(prototypes)', '  if prototypes and not monster_categories[source]then\n   for name,entity in pairs(prototypes)');
+  edit('scene_placement.lua', '  actor=assert(created,\'native NPC creation failed\')', `  actor=assert(created,'native NPC creation failed')
+  if require('bestiary').has_source(source) then actor._dm_bestiary_id='bestiary:'..key end`);
+  edit('visual_metadata.lua', " local out={image=actor.encounter_portrait or image or json.null,kind=actor.encounter_portrait and 'injected' or 'native',layers=layers,", " local out={image=actor.encounter_portrait or image or json.null,kind=actor.encounter_portrait and 'injected' or 'native',layers=layers,\n  bestiary_id=actor._dm_bestiary_id,");
+}
+
+export async function createKernel(createTome,options={},hooks={}){
+ let seq=0,boundary,scriptError=null;
+ const log=(...parts)=>{
+  const line=parts.map(String).join(' ');
+  if(line.startsWith('HEADLESS_TALENT_ERROR_STACK_JSON') || line.includes('##Use Talent Lua Error##'))scriptError=scriptError || line;
+  hooks.log?.(...parts);
+ };
+ const mod=await createTome({...options,print:log,printErr:log});
+ installUnifiedBattle(mod);
+ installCompanyModules(mod);
+ installVaultRules(mod);
+ mountDlc(mod);
+ installPlaneModules(mod);
+ for(const [name,body] of Object.entries(__LUA_random-area-boss__))mod.FS.writeFile('/bundle/headless/'+name,body);
+ for(const [name, body] of Object.entries(__LUA_battle-controls__))mod.FS.writeFile('/bundle/headless/'+name,body);
+ for (const [name,source] of Object.entries(__LUA_bestiary__)) mod.FS.writeFile('/bundle/headless/'+name,source);
+ installBestiary(mod);
+ if(hooks.prepare)await hooks.prepare(mod);
+ const init=mod.cwrap('tome_init','number',[]),result=mod.cwrap('tome_result','string',[]);
+ const mallocProp=Object.getOwnPropertyDescriptor(mod,'_malloc'),freeProp=Object.getOwnPropertyDescriptor(mod,'_free'),heapProp=Object.getOwnPropertyDescriptor(mod,'HEAPU8');
+ // Emscripten installs throwing getters for unexported names. Never invoke
+ // those getters while detecting compatibility with an older frozen build.
+ const heapSend=typeof mallocProp?.value==='function' && typeof freeProp?.value==='function' && heapProp?.value instanceof Uint8Array;
+ const send=mod.cwrap('tome_request','number',[heapSend?'number':'string']);
+ function sendRequest(value){
+  const bytes=new TextEncoder().encode(value);
+  if(bytes.byteLength>80*1024*1024)throw Error('native request capacity exceeded');
+  // Older frozen packages may lack exported allocators. Never put a large
+  // request on their fixed Wasm stack.
+  if(!heapSend){if(bytes.byteLength>256*1024)throw Error('native heap transport unavailable');return send(value);}
+  const ptr=mod._malloc(bytes.byteLength+1);if(!ptr)throw Error('native request allocation failed');
+  try{mod.HEAPU8.set(bytes,ptr);mod.HEAPU8[ptr+bytes.byteLength]=0;return send(ptr);}
+  finally{mod._free(ptr);}
+ }
+
+ if(init()!==0){const detail=String(result() || '').slice(0,1000);throw Error('Wasm initialization failed'+(detail?': '+detail:''));}
+ return {mod,dispose:()=>mod.cwrap('tome_free',null,[])(),rpc:async(method,params={},generation)=>{
+  hooks.request?.(method,params,generation);scriptError=null;
+  const req={protocol:'tome-headless-v1',id:++seq,method,params};if(generation!=null)req.expected_generation=generation;
+  let rc;
+  try{rc=sendRequest(JSON.stringify(req));}catch(e){hooks.fail?.('wasm_trap',String(e.stack || e));throw e;}
+  if(scriptError){hooks.fail?.('native_script_error',scriptError);throw Error('native script outcome unknown');}
+  let reply;try{reply=JSON.parse(result());}catch(e){hooks.fail?.('invalid_native_json',result());throw Error('invalid native response: '+result().slice(0,1000));}
+  if(reply.id!==seq || typeof reply.ok!=='boolean')throw Error('invalid native envelope');
+  if(rc===0 && reply.ok===true && 'result' in reply && !('error' in reply)){
+   if(['create','reset','act','advance','dm_transition','campaign_next','campaign_items','campaign_adopt','campaign_reconcile','campaign_settle','campaign_wipeout','respond_input'].includes(method) && reply.result.accepted===true)boundary=reply.result.boundary;
+   if(method==='observe'){validateObservation(reply.result,generation,boundary);hooks.observe?.(reply.result);}
+   return reply.result;
+  }
+  if(reply.ok===false && reply.error?.outcome==='rejected' && !('result' in reply)){const e=Error(reply.error.code);e.outcome='rejected';throw e;}
+  hooks.fail?.(reply.error?.code || 'native_failure',result());throw Error('native outcome unknown');
+ }};
+}

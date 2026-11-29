@@ -4,7 +4,7 @@ The executable validator is `tome_mvp/encounter.py`. The native scene owns final
 
 ## Project content limits
 
-Exclude Paradox Mage, Temporal Warden, chronomancy trees, world rewind abilities and secondary-body control. Ordinary summons and autonomous golems remain available. Read the active kernel’s policy flags for native talent availability.
+Do not request the Paradox Mage subclass for a party member or a Rare enemy. The project disables `T_REVISIONIST_HISTORY`, `T_REVISIONIST_HISTORY_BACK`, `T_SEE_THE_THREADS`, `T_CEASE_TO_EXIST`, `T_PARADOX_CLONE`, and `T_TEMPORAL_REPRIEVE`. These require world timeline copies, restoration, or a separate temporary zone. The same limits apply to random enemy classes, inherited talents and added talents. Explicit forbidden requests fail; they are not replaced with another character or skill. Use the current run's content-policy fields to distinguish loaded definitions from available content.
 
 Ordinary temporal damage and slow effects remain eligible. `Temporal Fugue` is not excluded merely because it creates actor copies. A permitted definition is still not proof of executed skill coverage. Old frozen battles keep their own content policy; do not import them into a new build.
 

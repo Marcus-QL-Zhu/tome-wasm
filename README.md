@@ -38,6 +38,8 @@ node scripts/probe_tome_wasm.mjs path/to/build/public artifacts/real-probe.json
 
 The checkout provides porting code, build scripts, integration contracts, and probes. A runnable kernel requires the build inputs above. Original ToME media and complete DLC packages are external inputs. The public repository covers the combat component.
 
+[Production runtime assembly](tome_mvp/wasm/production/README.md) describes the additional inputs used by the deployed combat build.
+
 ## Upstream and license
 
 Tales of Maj’Eyal and T-Engine 4 are developed by Nicolas Casalini (DarkGod) and upstream contributors. The covered source is distributed under the [GNU GPL v3](LICENSE). Original graphics, audio, and music are subject to their own terms. [ToME official license](https://te4.org/license) · [Upstream source setup](https://te4.org/wiki/Source_Setup)

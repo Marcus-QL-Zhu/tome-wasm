@@ -16,7 +16,13 @@ async function start(config={}){
   const response=await fetch('./encounter.json',{cache:'no-store'});if(!response.ok)throw Error('encounter configuration unavailable');encounter=await response.json();
  }
  kernel=await createKernel(createTome,{}, {
-  prepare:encounter?m=>installEncounter(m,encounter):undefined,
+  async prepare(mod){
+   if(encounter)installEncounter(mod,encounter);
+   if(/\/wasm\/[0-9a-f]{32}\//.test(self.location.pathname)){
+    const {installEquipmentComparison}=await import('../../ui-item-comparison.mjs');
+    installEquipmentComparison(mod);
+   }
+  },
   log:(...parts)=>{recorder.log(...parts);if(parts.map(String).join(' ').startsWith('NATIVE_LOCAL_ERROR_REPORT'))recorder.nativeReport(parts.map(String).join(' '));},
   request:(...args)=>recorder.request(...args),observe:s=>recorder.observe(s),fail:(...args)=>recorder.fail(...args),
  });
@@ -68,6 +74,10 @@ self.onmessage=({data})=>{queue=queue.then(async()=>{
    await session.settle();
    const preview=await kernel.rpc('loot_preview',{},session.bridge.generation);
    out={status:200,body:{...preview,view:view()}};
+  }
+  else if(data.path==='/api/loot_comparison'){
+   try{out={status:200,body:await kernel.rpc('loot_comparison',data.body,session.bridge.generation)};}
+   catch{out={status:409,body:{error:'装备对比暂不可用'}};}
   }
   else if(data.path==='/api/battle_log'){
    const b=session.bridge;

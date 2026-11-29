@@ -36,6 +36,35 @@ T_WARP_MINE_AWAY T_WARP_MINE_TOWARD T_WEAPON_FOLDING T_WEAPON_MANIFOLD T_WEBS_OF
 '''.split())
 
 
+AREA_STYLES = {
+    'forest': ('old-forest', 'norgos-lair', 'heart-gloom'),
+    'cave': ('scintillating-caves', 'ardhungol', 'ritch-tunnels'),
+    'dungeon': ('ruins-kor-pul', 'dreadfell', 'ancient-elven-ruins', 'maze'),
+    'camp': ('rhaloren-camp',),
+    'wild': ('daikara', 'eruan'),
+    'town': ('streets',),
+    'indoor': ('room',),
+}
+_LEGACY_AREA_TEMPLATES = {'forest':'old-forest', 'dungeon':'ruins-kor-pul', 'cave':'trollmire'}
+
+
+def area_layout(value):
+    if not isinstance(value, dict):
+        raise ValueError('invalid native area map')
+    kind = value.get('kind')
+    if not isinstance(kind, str) or kind not in AREA_STYLES:
+        raise ValueError('unsupported native area terrain')
+    if set(value) == {'kind', 'size'} and value['size'] == 64 and kind in _LEGACY_AREA_TEMPLATES:
+        return _LEGACY_AREA_TEMPLATES[kind], dict(value)
+    if set(value) - {'kind', 'style'}:
+        raise ValueError('unexpected native area map fields')
+    style = value.get('style', AREA_STYLES[kind][0])
+    if style not in AREA_STYLES[kind]:
+        raise ValueError('map style does not match terrain')
+    template = 'ruins-kor-pul' if kind in ('town', 'indoor') else style
+    return template, {'kind':kind, 'style':style}
+
+
 def validate_map(value):
     if not isinstance(value, dict) or set(value) - {'kind', 'size', 'room_count'} or 'kind' not in value:
         raise ValueError('invalid map fields')
@@ -60,17 +89,16 @@ def validate_battle_request(*, seed, enemies, map, area=None):
              'party':[{'template':x} for x in ('184917','159442','425367')],
              'enemies':enemies,'map':map}
     if area is not None:
-        if not isinstance(area,dict) or enemies or not isinstance(map,dict) or set(map)!={'kind','size'}:
-            raise ValueError('persistent areas require an empty enemy list and a native 64x64 Zone')
-        template={'forest':'old-forest','dungeon':'ruins-kor-pul','cave':'trollmire'}.get(map.get('kind'))
-        if template is None:
-            raise ValueError('unsupported persistent area ecology')
+        if not isinstance(area,dict) or enemies:
+            raise ValueError('persistent areas require an empty enemy list and a native Zone')
+        template, layout = area_layout(map)
+        request['map'] = layout
         floor=area.get('floor');count=area.get('floor_count')
         if type(floor) is not int or not 1<=floor<=20:
             raise ValueError('area floor must be an integer in 1..20')
         if count is not None and (type(count) is not int or not floor<=count<=20):
             raise ValueError('area floor_count must be an integer between floor and 20')
-        if map['kind']=='forest' and (floor!=1 or count not in (None,1)):
+        if map['kind']=='forest' and 'size' in layout and (floor!=1 or count not in (None,1)):
             raise ValueError('forest has one floor')
         request['zone']={'template':template,'reference_level':1}
     validate_encounter(request)
@@ -102,19 +130,18 @@ def validate_encounter(value, *, allow_bootstrap=False):
     bootstrap=value.get('purpose')=='party_bootstrap'
     if 'purpose' in value and (not bootstrap or not allow_bootstrap):raise ValueError('bootstrap requires trusted host')
     if 'zone' in value:
-        validate_map(value['map'])
         obj(value['zone'], ('template', 'reference_level'), ('template', 'reference_level'))
         if bootstrap: raise ValueError('bootstrap cannot generate a Zone')
-        if value['zone']['template'] not in ('old-forest','ruins-kor-pul','trollmire'):
-            raise ValueError('unsupported native Zone ecology')
+        template, layout = area_layout(value['map'])
+        if value['zone']['template'] != template or value['map'] != layout:
+            raise ValueError('native Zone does not match its layout')
         number(value['zone']['reference_level'],1,150,True)
-        if value['map'].get('kind') not in ('forest','dungeon','cave') or value['map'].get('size')!=64:
-            raise ValueError('native Zone calibration requires a 64x64 forest, dungeon or cave')
     if value['format'] != 'tome-encounter-v1':
         raise ValueError('unsupported encounter format')
     number(value['seed'], 0, 2147483647, True)
-    if not isinstance(value['party'], list) or len(value['party']) != 3:
-        raise ValueError('this release requires exactly three party members')
+    party = value['party']
+    if not isinstance(party, list) or not (1 <= len(party) <= 3 if bootstrap else len(party) == 3):
+        raise ValueError('invalid party size for encounter purpose')
     for a in value['party']:
         obj(a, ('template', 'birth', 'name', 'level', 'stats', 'talents', 'equipment', 'portrait', 'campaign_identity'))
         if 'campaign_identity' in a:
@@ -149,7 +176,7 @@ def validate_encounter(value, *, allow_bootstrap=False):
                 if e['slot'] not in ('MAINHAND','OFFHAND','BODY','HEAD','HANDS','FEET','LITE','QUIVER','TOOL','FINGER','NECK','BELT','CLOAK'):
                     raise ValueError('invalid equipment slot')
     identities = [a['campaign_identity']['person_id'] for a in value['party'] if 'campaign_identity' in a]
-    if identities and (len(identities) != 3 or len(set(identities)) != 3):
+    if identities and (len(identities) != len(party) or len(set(identities)) != len(party)):
         raise ValueError('campaign identities must be complete and unique')
     enemies = value['enemies']
     if not isinstance(enemies, list) or not (len(enemies)==0 if bootstrap or 'zone' in value else 1 <= len(enemies) <= 10): raise ValueError('expected 1..10 enemies; bootstrap and native Zone require an empty explicit list')
@@ -168,5 +195,5 @@ def validate_encounter(value, *, allow_bootstrap=False):
         if 'talents' in e:
             if not isinstance(e['talents'], list) or len(e['talents']) > 100: raise ValueError('invalid talents')
             for t in e['talents']: talent(t)
-    validate_map(value['map'])
+    if 'zone' not in value: validate_map(value['map'])
     return deepcopy(value)

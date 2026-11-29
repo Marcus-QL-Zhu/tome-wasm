@@ -8,16 +8,41 @@ function M.create(zone,actor,scene_config,floor_number)
  local config=scene_config or require 'encounter_config'
  local size=(config and config.map.size) or tonumber(TOME_SCENE_SIZE) or 64
  local kind=(config and config.map.kind) or 'rooms'
- assert(size>=10 and size<=64 and size==math.floor(size),'unsupported formal map size')
- assert(({rooms=true,dungeon=true,forest=true,cave=true,town=true,tavern=true})[kind],'unsupported map kind')
+ local style=config and config.map.style
+ local native_layout=style and kind~='town'and kind~='indoor'
+ local width,height=size,size
+ if native_layout then width,height=zone.width,zone.height
+ elseif style then width=kind=='town'and 50 or 10;height=width end
+ assert(width>=10 and height>=10 and width==math.floor(width) and height==math.floor(height),'unsupported map dimensions')
+ assert(native_layout or ({rooms=true,dungeon=true,forest=true,cave=true,town=true,tavern=true,indoor=true})[kind],'unsupported map kind')
  local max_attempts=size==20 and 30 or 12
  for attempt=1,max_attempts do
-  local map=Map.new(size,size)
+  local map=Map.new(width,height)
   local level=Level.new(floor_number or 1,map)
   level.id=zone.short_name.."-"..level.level
   game.level=level
   local ux,uy,spots,vaults_enabled
-  if kind=='rooms' or kind=='dungeon' then
+  if native_layout then
+   local data=table.clone(zone.generator.map,true)
+   if data.rooms then
+    local rooms={}
+    for _,room in ipairs(data.rooms)do
+     local name=type(room)=='table'and room[1]or room
+     if name~='money_vault'and name~='greater_vault'and name~='pit'and (name~='lesser_vault'or kind=='dungeon')then
+      rooms[#rooms+1]=room
+     end
+    end
+    data.rooms=rooms
+    if data.rooms_config and data.rooms_config.forest_clearing then
+     data.rooms_config.forest_clearing.pit_chance=0
+    end
+   end
+   level.data.generator={map=data}
+   local generator=require(data.class).new(zone,map,level,data)
+   local dx,dy
+   ux,uy,dx,dy,spots=generator:generate(floor_number or 1)
+   vaults_enabled=not not level.vaults_list
+  elseif kind=='rooms' or kind=='dungeon' then
    local data={
     ['.']='FLOOR',['#']='WALL',floor='FLOOR',wall='WALL',door='DOOR',up='FLOOR',down='FLOOR',
     rooms={'simple'},nb_rooms=config and config.map.room_count or (size==20 and 4 or 14),lite_room_chance=100,force_last_stair=true,
@@ -56,10 +81,10 @@ function M.create(zone,actor,scene_config,floor_number)
    local function put(x,y,key)map(x,y,Map.TERRAIN,assert(zone.grid_list[key],'missing native grid '..key):clone())end
    local floor=(kind=='forest' or kind=='town') and 'GRASS' or 'FLOOR'
    local wall=kind=='forest' and 'HARDTREE' or 'WALL'
-   for x=0,size-1 do for y=0,size-1 do
-    put(x,y,(x==0 or y==0 or x==size-1 or y==size-1 or kind=='cave') and wall or floor)
+   for x=0,width-1 do for y=0,height-1 do
+    put(x,y,(x==0 or y==0 or x==width-1 or y==height-1 or kind=='cave') and wall or floor)
    end end
-   ux,uy=2,math.floor(size/2);spots={}
+   ux,uy=2,math.floor(height/2);spots={}
    if kind=='forest' then
     for x=2,size-3 do for y=2,size-3 do
      -- Keep a broad cross and the perimeter walkable; trees still obstruct sight.
@@ -76,7 +101,7 @@ function M.create(zone,actor,scene_config,floor_number)
      x=math.max(2,math.min(size-3,x+d[1]));y=math.max(2,math.min(size-3,y+d[2]))
     end
    elseif kind=='town' then
-    for x=4,size-6,9 do for y=2,size-6,9 do
+    for x=4,width-6,9 do for y=2,height-6,9 do
      for dx=0,4 do for dy=0,4 do
       put(x+dx,y+dy,(dx==0 or dx==4 or dy==0 or dy==4) and 'WALL' or 'FLOOR')
      end end
@@ -92,22 +117,22 @@ function M.create(zone,actor,scene_config,floor_number)
     local g=map(x,y,Map.TERRAIN)
     return g and not g:check('block_move',x,y,actor,false,could)
    end
-   local q={{ux,uy}}; local seen={[ux+uy*size]=true}; local head=1
+   local q={{ux,uy}}; local seen={[ux+uy*width]=true}; local head=1
    while head<=#q do
     local pos=q[head]; head=head+1
     for _,d in ipairs({{1,0},{0,1},{-1,0},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}) do
      local x,y=pos[1]+d[1],pos[2]+d[2]
-     if x>=0 and x<size and y>=0 and y<size and not seen[x+y*size] and pass(x,y,true) then
-      seen[x+y*size]=true; q[#q+1]={x,y}
+     if x>=0 and x<width and y>=0 and y<height and not seen[x+y*width] and pass(x,y,true) then
+      seen[x+y*width]=true; q[#q+1]={x,y}
      end
     end
    end
    local total,wide=0,{}
-   for x=0,size-1 do for y=0,size-1 do
+   for x=0,width-1 do for y=0,height-1 do
     if pass(x,y,true) then total=total+1 end
-    if not map.attrs(x,y,'vault_id') and x>0 and x<size-1 and y>0 and y<size-1 and seen[x+y*size] then
+    if not map.attrs(x,y,'vault_id') and x>0 and x<width-1 and y>0 and y<height-1 and seen[x+y*width] then
      local clear=true
-     for dx=-1,1 do for dy=-1,1 do if not seen[x+dx+(y+dy)*size] or map.attrs(x+dx,y+dy,'vault_id') or not pass(x+dx,y+dy,false) then clear=false end end end
+     for dx=-1,1 do for dy=-1,1 do if not seen[x+dx+(y+dy)*width] or map.attrs(x+dx,y+dy,'vault_id') or not pass(x+dx,y+dy,false) then clear=false end end end
      if clear then wide[#wide+1]={x=x,y=y} end
     end
    end end
@@ -116,7 +141,8 @@ function M.create(zone,actor,scene_config,floor_number)
    for _,spot in ipairs(spots or {}) do
     if not map.attrs(spot.x,spot.y,'vault_id') and not ((spot.x==ux and spot.y==uy) or astar:calc(ux,uy,spot.x,spot.y)) then paths=false; break end
    end
-   if #q==total and #wide>=1 and paths and not map.attrs(ux,uy,'vault_id') then
+   if native_layout and #q>=10 and #wide==0 then wide[1]={x=ux,y=uy} end
+   if (native_layout or #q==total and paths) and #wide>=1 and not map.attrs(ux,uy,'vault_id') then
     map._dm_map_kind=kind
     require('scene_placement').rooms({map=map,Map=Map,player=actor})
     local floors={}
@@ -125,17 +151,17 @@ function M.create(zone,actor,scene_config,floor_number)
       floors[#floors+1]={x=pos[1],y=pos[2]}
      end
     end
-    if vaults_enabled then
+    if native_layout or vaults_enabled then
      -- Native room descriptors retain their generator closures, which are not
      -- needed once the layout and per-cell room IDs have been assigned.
      map.room_map.rooms=nil
      map.room_map.rooms_failed=nil
     end
-    return {map=map,level=level,entry={x=ux,y=uy},wide=wide,attempts=attempt,reachable=total,spots=spots,floors=floors}
+    return {map=map,level=level,entry={x=ux,y=uy},wide=wide,attempts=attempt,reachable=#q,spots=spots,floors=floors,native_layout=native_layout}
    end
   end
   if level.vaults_list then
-   for x=0,size-1 do for y=0,size-1 do
+   for x=0,width-1 do for y=0,height-1 do
     for _,entry in ipairs(map.room_map[x][y].add_entities or {})do entry[2]:removed() end
    end end
   end

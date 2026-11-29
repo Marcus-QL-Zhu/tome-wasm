@@ -22,7 +22,7 @@ The local developer launcher below is a separate entry for trusted tooling. It i
 1. Read [the encounter contract](encounter-contract.md). Use [the tested example](encounter.example.json) as a starting point.
 2. Use the campaign's authorized party records. This launcher creates a test scene; it does not validate ownership or convert world characters into ToME builds.
 3. Write a `tome-encounter-v1` JSON under the project `artifacts/`. Specify seed, exactly three party members, one to ten native or Rare enemies, and a supported map. Difficulty selection covers at most five simultaneous enemies.
-4. Choose each member’s template or native birth descriptors. Follow the active content catalog and the encounter contract for classes, talents and equipment. Keep native birth, skill and wear checks enabled.
+4. Choose each member's source template or native birth descriptors. Apply the project content limits in the encounter contract to party members and enemies. Do not select Paradox Mage or the disabled timeline and temporary-zone skills. Specify permitted skill IDs, ranks, mastery, equipment prototypes and inventory slots. Native birth and wear checks remain in force.
 5. For a supplied portrait, use `data/gfx/encounter/ALIAS.png` and give the host `--portrait-file ALIAS=PATH.png`. Use only a file supplied or authorized for this encounter. Existing admitted native PNG paths also work. Do not fetch a remote image or accept Lua code.
 
 ## Validate and launch

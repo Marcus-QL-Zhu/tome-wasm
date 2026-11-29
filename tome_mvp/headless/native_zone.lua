@@ -140,7 +140,7 @@ function M.set_loot_reference(zone,level)
  zone.max_material_level=maximum
 end
 
-function M.configure(zone,config)
+function M.configure(zone,config,map)
  assert(not zone._project_reference_level and not zone._project_actor_adjust_base and not zone._project_post_filter_base,'native zone already configured')
  local r=assert(config.reference_level,'missing Zone reference level')
  assert(type(r)=='number' and r>=1 and r<=150 and r==math.floor(r),'invalid Zone reference level')
@@ -155,12 +155,20 @@ function M.configure(zone,config)
   if key:find('guardian',1,true)then zone.generator.actor[key]=nil end
  end
  zone._project_reference_level=r
+ if map and map.style then
+  zone.on_enter=nil;zone.on_leave=nil;zone.tier1=nil;zone.tier1_escort=nil
+  zone.post_process=nil;zone.post_process_map=nil;zone.foreground=nil;zone.background=nil;zone.on_loaded=nil
+  zone._project_civilian_map=map.kind=='town' or map.kind=='indoor'
+  if zone._project_civilian_map then zone.all_lited=true end
+ end
  if config.loot_reference_level~=nil then M.set_loot_reference(zone,config.loot_reference_level) end
  M.bind_zone(zone)
 end
 function M.template(config,kind)
  local name=config.template or templates[kind]
- assert(name=='old-forest' or name=='ruins-kor-pul' or name=='trollmire','unsupported native Zone ecology')
+ assert(({['old-forest']=true,['ruins-kor-pul']=true,trollmire=true,['norgos-lair']=true,['heart-gloom']=true,
+  ['scintillating-caves']=true,ardhungol=true,['ritch-tunnels']=true,dreadfell=true,['ancient-elven-ruins']=true,
+  maze=true,['rhaloren-camp']=true,daikara=true,eruan=true})[name],'unsupported native Zone ecology')
  return name
 end
 function M.populate(zone,generated,player,refresh)
@@ -187,6 +195,7 @@ function M.populate(zone,generated,player,refresh)
  -- Native Zone:newLevel applies ambient lighting before actor generation.
  -- This lights terrain; it does not explore it or reveal actors through walls.
  if zone.all_lited and not refresh then map:liteAll(0,0,map.w,map.h)end
+ if zone._project_civilian_map then return {},{} end
  level.spots=generated.spots or {}
  level.data.generator={actor=table.clone(zone.generator.actor,true)}
  local data=level.data.generator.actor
@@ -225,7 +234,7 @@ function M.populate(zone,generated,player,refresh)
   adjusted_base_level=zone.base_level,difficulty='Nightmare',fixed_guardian=false,
   rare_chance_denominator=generator.randelite,random_boss_chance_denominator=generator.randboss,
   talent_multiplier=game.state.birth.difficulty_talent_mult,
-  native_population=true,native_original_layout=false,
+  native_population=true,native_original_layout=not not generated.native_layout,
   ambient_light=not not zone.all_lited,
  }
 end

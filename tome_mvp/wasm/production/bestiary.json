@@ -1,0 +1,9 @@
+{
+  "ensure_ascii": true,
+  "compact": true,
+  "modules": {
+    "bestiary.lua": "overlays/bestiary/bestiary.lua",
+    "bestiary_groups.lua": "overlays/bestiary/bestiary_groups.lua",
+    "bestiary_index.lua": "__EXTERNAL_bestiaryIndex__"
+  }
+}

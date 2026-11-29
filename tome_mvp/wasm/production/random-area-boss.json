@@ -1,0 +1,9 @@
+{
+  "ensure_ascii": false,
+  "compact": false,
+  "modules": {
+    "scene_placement.lua": "overlays/random-area-boss/scene_placement.lua",
+    "local_area.lua": "overlays/random-area-boss/local_area.lua",
+    "campaign_items.lua": "overlays/random-area-boss/campaign_items.lua"
+  }
+}

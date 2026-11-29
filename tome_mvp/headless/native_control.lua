@@ -8,7 +8,6 @@ function M.is_core(state,actor)
 end
 function M.allowed(state,actor)
  if not actor or actor==state.player or require('rescue').is_down(actor) then return false end
- if state._plane_origin and not state.game.level:hasEntity(actor) then return false end
  -- Existing saves can return from a secondary body to the leader.
  if actor~=state.allies[1] or M.is_core(state,state.player) then return false end
  return state.game.party:canControl(actor,false) and true or false

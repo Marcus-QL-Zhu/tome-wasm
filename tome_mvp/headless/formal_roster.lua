@@ -64,7 +64,17 @@ function M.create(source, player)
   -- A new character can be born in a high-tier zone. Use ToME's own
   -- birth-equipment resolver so the zone still supplies the class starter kit.
   for i,r in ipairs(actor) do
-   if type(r)=='table' and r.__resolver=='equip' then actor[i]=resolvers.equipbirth(r[1]) end
+   if type(r)=='table' and r.__resolver=='equip' then
+    local filters=table.clone(r[1],true)
+    for _,filter in ipairs(filters) do
+     if filter.ego_chance==-1000 and (filter.type=='weapon' or filter.type=='armor' or filter.type=='ammo') then
+      filter.ego_chance=nil
+      filter.not_properties=filter.not_properties or {}
+      filter.not_properties[#filter.not_properties+1]='unique'
+     end
+    end
+    actor[i]=resolvers.equipbirth(filters)
+   end
   end
  end
  -- Campaign battles already have a location. The desktop campaign-start hook
@@ -121,7 +131,7 @@ function M.create_auto(source)
  return actor
 end
 
-function M.ensure_basic_equipment(actor)
+function M.ensure_basic_equipment(actor, random_affixes)
  local native=resolvers
  local weapons={Bulwark='longsword',Berserker='battleaxe',Archer='longbow',Rogue='dagger',Cursed='battleaxe'}
  local class=actor.descriptor.subclass
@@ -152,7 +162,8 @@ function M.ensure_basic_equipment(actor)
     local talent=actor:getTalentFromId(actor.T_CREATE_ALCHEMIST_GEMS)
     actor:wearObject(talent.make_gem(actor,talent,'GEM_AGATE'),false,false,actor:getInven(slot))
    else
-    local filter={type=spec.type,subtype=spec.subtype,no_unique=true,ego_chance=-1000,autoreq=false,max_ood=0,ignore_material_restriction=true}
+    local filter={type=spec.type,subtype=spec.subtype,no_unique=true,not_properties={'unique'},autoreq=false,max_ood=0,ignore_material_restriction=true}
+    if not random_affixes then filter.ego_chance=-1000 end
     if spec.subtype=='steamsaw' or spec.subtype=='steamgun' then
      filter.base_list='mod.class.Object:/data-orcs/general/objects/'..spec.subtype..'.lua'
     end
@@ -168,8 +179,53 @@ function M.ensure_basic_equipment(actor)
  if kit.QUIVER then assert(#actor:getInven('QUIVER')>0,'native ammunition unavailable') end
 end
 
+local extra_equipment = {
+ {'FEET',1}, {'HEAD',1}, {'HANDS',1}, {'CLOAK',1}, {'BELT',1},
+ {'NECK',1}, {'FINGER',1}, {'FINGER',2}, {'TOOL',1},
+}
+
 function M.equip_auto(actor)
  actor:resolve();actor:resolve(nil,true)
- M.ensure_basic_equipment(actor)
+ M.ensure_basic_equipment(actor,true)
+ -- Mirror the existing loot tier curve, using the person's level here.
+ local max_tier=math.min(5,math.ceil(actor.level/10))
+ local min_tier=math.max(1,max_tier-1)
+ local function equip(inventory,index,kind,subtype,slot)
+  local filter={type=kind,subtype=subtype,not_properties={'unique'},
+    ignore_material_restriction=true,force_tome_drops=true,
+    special=function(item)
+     return (not slot or item.slot==slot) and item.material_level
+      and item.material_level>=min_tier and item.material_level<=max_tier
+    end}
+  if subtype=='steamsaw' or subtype=='steamgun' then
+   filter.base_list='mod.class.Object:/data-orcs/general/objects/'..subtype..'.lua'
+  end
+  for _=1,10 do
+   local item=resolvers.resolveObject(actor,filter,false,1)
+   if item and actor:canWearObject(item,inventory.name) and actor:wearObject(item,true,false,inventory,index) then
+    item:identify(true)
+    return
+   end
+  end
+ end
+ if max_tier>1 then
+  for _,slot in ipairs({'MAINHAND','OFFHAND','QUIVER','BODY','HANDS'})do
+   local inventory=actor:getInven(slot)
+   local equipped=inventory and inventory[1]
+   if equipped and not equipped.unique and equipped.material_level and equipped.material_level<max_tier
+    and (equipped.type=='armor' or equipped.type=='weapon' or equipped.type=='ammo') then
+    equip(inventory,1,equipped.type,equipped.subtype)
+   end
+  end
+ end
+ -- Ordinary empty slots fill progressively; weapon and ammo slots are governed by the native kit.
+ local count=math.floor(#extra_equipment*math.min(20,actor.level)/20)
+ for i=1,count do
+  local slot,index=unpack(extra_equipment[i])
+  local inventory=actor:getInven(slot)
+  if inventory and index<=inventory.max and not inventory[index] then
+   equip(inventory,index,nil,slot=='TOOL' and 'digger' or nil,slot)
+  end
+ end
 end
 return M
