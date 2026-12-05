@@ -1,6 +1,7 @@
 """Persist player-owned native snapshots. Never replay player combat here."""
 import hashlib
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -71,25 +72,47 @@ def restore_submission(database, request, original_digest):
     return saved, raw
 
 
+def _browser_number(value):
+    if type(value) is int and abs(value)<2**53:
+        return str(value)
+    number=float(value)
+    if not math.isfinite(number):
+        raise ValueError('non-finite browser number')
+    if not number:
+        return '0'
+
+    # Python and ECMAScript use the shortest round-tripping binary64 digits.
+    # ECMAScript changes notation at 1e-6 and 1e21 and omits leading exponent zeroes.
+    sign='-' if number<0 else ''
+    mantissa,_,exponent=repr(abs(number)).partition('e')
+    whole,_,fraction=mantissa.partition('.')
+    raw_digits=whole+fraction
+    significant=raw_digits.lstrip('0')
+    digits=significant.rstrip('0')
+    point=len(whole)+int(exponent or '0')-(len(raw_digits)-len(significant))
+    if -5<=point<=21:
+        if point<=0:
+            return sign+'0.'+'0'*(-point)+digits
+        if point>=len(digits):
+            return sign+digits+'0'*(point-len(digits))
+        return sign+digits[:point]+'.'+digits[point:]
+    mantissa=digits[0]+('.'+digits[1:] if len(digits)>1 else '')
+    return sign+mantissa+f'e{point-1:+d}'
+
+
+def _browser_canonical(value):
+    if type(value) in (int,float):
+        return _browser_number(value)
+    if isinstance(value,list):
+        return '['+','.join(_browser_canonical(item) for item in value)+']'
+    if isinstance(value,dict):
+        keys=sorted(value,key=lambda key:key.encode('utf-16-be',errors='surrogatepass'))
+        return '{'+','.join(wire(key)+':'+_browser_canonical(value[key]) for key in keys)+'}'
+    return wire(value)
+
+
 def _browser_view_digest(view):
-    # Digest the same canonical JSON as the browser. Python and ECMAScript
-    # spell some finite numbers differently even when the values are identical.
-    import subprocess
-    module=Path(__file__).with_name('battle_session.mjs')
-    program=(
-        "import {readFileSync} from 'node:fs';"
-        "import {pathToFileURL} from 'node:url';"
-        "const {digest}=await import(pathToFileURL(process.argv[1]));"
-        "process.stdout.write(await digest(JSON.parse(readFileSync(0,'utf8'))));"
-    )
-    try:
-        checked=subprocess.run(
-            ['node','--input-type=module','-e',program,str(module)],
-            input=wire(view).encode('utf8'),capture_output=True,check=True,timeout=12,
-        )
-    except (OSError,subprocess.SubprocessError) as error:
-        raise ValueError('browser snapshot digest verification unavailable') from error
-    return checked.stdout.decode('ascii')
+    return hashlib.sha256(_browser_canonical(view).encode('utf8')).hexdigest()
 
 
 def accept_snapshot(db, battle_id, version, previous, incoming, snapshot):
@@ -105,6 +128,14 @@ def accept_snapshot(db, battle_id, version, previous, incoming, snapshot):
     parts.validate_manifest(manifest)
     if any(manifest[k] != parent[k] for k in ('build', 'world_id', 'campaign_id')):
         raise ValueError('snapshot scope mismatch')
+    old = db.execute('SELECT view,native FROM battles WHERE id=? AND version=?', (battle_id, version)).fetchone()
+    old_view, old_native = (json.loads(x) for x in old)
+    accept_snapshot_state(version,previous,incoming,snapshot,hashlib.sha256(wire(manifest).encode('utf8')).hexdigest(),old_view,old_native)
+    return snapshot
+
+
+def accept_snapshot_state(version,previous,incoming,snapshot,manifest_digest,old_view,old_native,*,campaign_admin=False):
+    """Validate state bindings after the caller separately authenticates the manifest."""
     archive, view, native = (snapshot[k] for k in ('archive', 'view', 'native'))
     if not all(isinstance(x, dict) for x in (archive, view, native)):
         raise ValueError('snapshot state missing')
@@ -119,19 +150,19 @@ def accept_snapshot(db, battle_id, version, previous, incoming, snapshot):
             or archive.get('build') != previous['build'] or archive.get('seed') != previous['seed']
             or archive.get('audit') != previous['audit'] or archive.get('events') != []
             or base.get('version') != version + 1
-            or base.get('manifest_sha256') != hashlib.sha256(wire(manifest).encode('utf8')).hexdigest()
+            or base.get('manifest_sha256') != manifest_digest
             or archive.get('final') != final or incoming.get('final') != final or envelope.get('final') != final
-            or envelope.get('native_boundary') != 'decision'
+            or envelope.get('native_boundary') != ('campaign_admin' if campaign_admin else 'decision')
             or any(type(envelope.get(k)) is not int or envelope[k] < (1 if k == 'generation' else 0) for k in ('generation', 'revision', 'epoch'))
             or envelope.get('generation') != view.get('generation')
             or envelope.get('revision') != view.get('revision')
-            or view.get('input_request') is not None or view.get('paused') is not True
+            or view.get('input_request') is not None
+            or (view.get('area_outside') is not True or view.get('map_available') is not False
+                if campaign_admin else view.get('paused') is not True)
             or view.get('ai_status') not in ('stopped', 'idle')
             or type(view.get('turn')) is not int or view['turn'] < 0
             or view.get('status') not in ('active', 'victory', 'defeat')):
         raise ValueError('snapshot state binding mismatch')
-    old = db.execute('SELECT view,native FROM battles WHERE id=? AND version=?', (battle_id, version)).fetchone()
-    old_view, old_native = (json.loads(x) for x in old)
     identities = lambda doc: [(p.get('uid'), p.get('world_id'), p.get('origin')) for p in doc.get('party', [])]
     if (not native.get('party') or identities(native) != identities(old_native)
             or [p.get('id') for p in view.get('party', [])] != [p.get('uid') for p in native['party']]

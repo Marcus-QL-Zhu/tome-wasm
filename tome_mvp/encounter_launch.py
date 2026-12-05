@@ -146,9 +146,13 @@ def main(argv=None):
     p.add_argument('--resident-validation',action='store_true')
     p.add_argument('--native-partitions',action='store_true')
     p.add_argument('--native-partition-resident',action='store_true')
+    p.add_argument('--browser-only',action='store_true',help='disable host execution on session HTTP write routes')
+    p.add_argument('--stage-browser-party',action='store_true',help='package a trusted new party for browser initialization')
     a=p.parse_args(argv)
     encounter=validate_encounter(json.loads(a.manifest.read_text(encoding='utf-8-sig')),allow_bootstrap=a.party_bootstrap)
     if a.party_bootstrap and encounter.get('purpose')!='party_bootstrap':raise ValueError('bootstrap purpose required')
+    if a.stage_browser_party and not (a.party_bootstrap and a.frozen_kernel and a.native_partitions and a.browser_only):
+        raise ValueError('browser party staging requires a frozen partition kernel')
     if a.check:
         print(json.dumps({'schema_valid':True,'native_verified':False,'seed':encounter['seed']}));return
     if a.port<0 or a.port>65535: p.error('invalid port')
@@ -167,31 +171,35 @@ def main(argv=None):
             command=[sys.executable,str(ROOT/'scripts/build_tome_wasm.py'),'--encounter',str(manifest),'--output',str(run/'mvp')]
             if a.party_bootstrap:command.append('--party-bootstrap')
             subprocess.run(command,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)
-    with (run/'verification.log').open('w',encoding='utf-8') as log:
-        subprocess.run(['node',str(ROOT/'scripts/probe_tome_encounter.mjs'),str(run/'mvp/public'),str(run/'verification.json'),str(encounter['seed'])],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)
+    if not a.stage_browser_party:
+        with (run/'verification.log').open('w',encoding='utf-8') as log:
+            subprocess.run(['node',str(ROOT/'scripts/probe_tome_encounter.mjs'),str(run/'mvp/public'),str(run/'verification.json'),str(encounter['seed'])],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)
     port=a.port
-    if not port:
+    if not port and not a.stage_browser_party:
         with socket.socket() as s:
             s.bind(('127.0.0.1',0));port=s.getsockname()[1]
     ready=run/'server-ready.json'
     cmd=[sys.executable,'-m','tome_mvp.wasm.session_server','--root',str(run/'mvp/public'),'--data',str(run/'session-data'),'--port',str(port),'--overlay-assets',str(run/'portraits'),'--ready-file',str(ready)]
-    for option in ('native_checkpoints','resident_validation','native_partitions','native_partition_resident'):
+    for option in ('native_checkpoints','resident_validation','native_partitions','native_partition_resident','browser_only'):
         if getattr(a,option):cmd.append('--'+option.replace('_','-'))
     with (run/'server.stdout.log').open('w') as out,(run/'server.stderr.log').open('w') as err:
         process=subprocess.Popen(cmd,cwd=ROOT,stdout=out,stderr=err,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    url=f'http://127.0.0.1:{port}/'
-    for _ in range(50):
+    for _ in range(200 if a.stage_browser_party else 50):
         if process.poll() is not None: raise RuntimeError('static service exited; see server.stderr.log')
         if not ready.is_file(): time.sleep(.1);continue
         record=json.loads(ready.read_text(encoding='utf-8'))
-        if record!={'pid':process.pid,'port':port}: process.terminate();raise RuntimeError('invalid static service receipt')
+        ready_port=record.get('port')
+        if (set(record)!={'pid','port'} or record['pid']!=process.pid or type(ready_port) is not int
+                or not 1<=ready_port<=65535 or port and ready_port!=port):
+            process.terminate();raise RuntimeError('invalid static service receipt')
+        url=f'http://127.0.0.1:{ready_port}/'
         try:
             with urlopen(url,timeout=.5) as response:
                 if response.status==200: break
         except OSError: time.sleep(.1)
     else:
         process.terminate();raise RuntimeError('static service did not become ready')
-    receipt={'format':'tome-local-launch-v1','url':url,'pid':process.pid,'root':str(run),'seed':encounter['seed'],'native_construction_verified':True,'campaign_settlement':False,'persistent_sessions':True,'nonterminal_handover':True,'session_data':str(run/'session-data'), 'host_token_file':str(run/'session-data/host-token')}
+    receipt={'format':'tome-local-launch-v1','url':url,'pid':process.pid,'root':str(run),'seed':encounter['seed'],'native_construction_verified':not a.stage_browser_party,'campaign_settlement':False,'persistent_sessions':True,'nonterminal_handover':True,'session_data':str(run/'session-data'), 'host_token_file':str(run/'session-data/host-token')}
     (run/'launch.json').write_text(json.dumps(receipt,indent=2),encoding='utf-8');print(json.dumps(receipt))
 
 

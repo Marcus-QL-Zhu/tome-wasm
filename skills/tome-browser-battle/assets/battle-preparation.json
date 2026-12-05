@@ -1,0 +1,13 @@
+{
+  "format": "mercenary-battle-preparation-v1",
+  "scene": "forest",
+  "style": "heart-gloom",
+  "area": {
+    "mode": "new",
+    "local_key": "新地点名称",
+    "floor": 1,
+    "floor_count": 1
+  },
+  "difficulty": "normal",
+  "specified_enemies": []
+}

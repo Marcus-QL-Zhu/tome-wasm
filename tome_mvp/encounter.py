@@ -58,11 +58,29 @@ def area_layout(value):
         return _LEGACY_AREA_TEMPLATES[kind], dict(value)
     if set(value) - {'kind', 'style'}:
         raise ValueError('unexpected native area map fields')
-    style = value.get('style', AREA_STYLES[kind][0])
+    style = value.get('style')
     if style not in AREA_STYLES[kind]:
         raise ValueError('map style does not match terrain')
     template = 'ruins-kor-pul' if kind in ('town', 'indoor') else style
     return template, {'kind':kind, 'style':style}
+
+
+def battle_area_layout(value, area):
+    """Validate an entry request separately from legacy layouts stored in saves."""
+    if not isinstance(value, dict) or 'style' not in value:
+        raise ValueError('area style is required')
+    if (set(value) == {'kind', 'style'} and value['style'] == 'legacy'
+            and area.get('area_id') and area.get('created') is not True):
+        return area_layout({'kind': value['kind'], 'size': 64})
+    return area_layout(value)
+
+
+def saved_area_style(saved):
+    """Name the old size-based format so callers can explicitly request a revisit."""
+    style = saved.get('map_style')
+    if style is None and saved.get('map_kind') in _LEGACY_AREA_TEMPLATES:
+        return 'legacy'
+    return style
 
 
 def validate_map(value):
@@ -91,7 +109,7 @@ def validate_battle_request(*, seed, enemies, map, area=None):
     if area is not None:
         if not isinstance(area,dict) or enemies:
             raise ValueError('persistent areas require an empty enemy list and a native Zone')
-        template, layout = area_layout(map)
+        template, layout = battle_area_layout(map, area)
         request['map'] = layout
         floor=area.get('floor');count=area.get('floor_count')
         if type(floor) is not int or not 1<=floor<=20:

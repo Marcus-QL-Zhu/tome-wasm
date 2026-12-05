@@ -99,14 +99,36 @@ def loadout_boundary(document):
             or view.get('status')=='victory' or view.get('campaign_withdrawn')is True)
 
 
+def _record_partition_history(db, battle_id, battle, handover=None):
+    version, *snapshot = battle
+    records = [('native_partition_battle_history', 'state,archive,view,native', snapshot)]
+    if handover is not None:
+        handover_id, _, receipt = handover
+        records.append(('native_partition_handover_history', 'handover_id,receipt', (handover_id, receipt)))
+    for table, columns, values in records:
+        # A restored checkpoint may already have its original history row.
+        # Keep it only when it exactly describes the state being superseded.
+        existing = db.execute(f'SELECT {columns} FROM {table} WHERE battle_id=? AND version=?',
+                              (battle_id, version)).fetchone()
+        if existing is None:
+            placeholders = ','.join('?' for _ in range(len(values) + 2))
+            db.execute(f'INSERT INTO {table}(battle_id,version,{columns}) VALUES ({placeholders})',
+                       (battle_id, version, *values))
+        elif tuple(existing) != tuple(values):
+            raise ValueError('partition history conflict')
+
+
 class SessionStore:
-    def __init__(self,path,public_root,validator=None,*,native_checkpoints=False,resident_validation=False,native_partitions=False,native_partition_resident=False):
+    def __init__(self,path,public_root,validator=None,*,native_checkpoints=False,resident_validation=False,native_partitions=False,native_partition_resident=False,browser_only=False):
         self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
         self.public_root=Path(public_root).resolve();self.lock=threading.RLock();self.validator=validator or self._validate;self.native_checkpoints=native_checkpoints;self.resident_validation=resident_validation;self._partition_experimental=native_partitions;self._partition_resident=native_partition_resident;self._partition_binary_cache={}
+        self.browser_only=browser_only
         with self.connect() as db:
             db.executescript('''CREATE TABLE IF NOT EXISTS battles(id TEXT PRIMARY KEY,version INTEGER,state TEXT,archive TEXT,view TEXT);
             CREATE TABLE IF NOT EXISTS receipts(request_id TEXT PRIMARY KEY,request TEXT,receipt TEXT);
             CREATE TABLE IF NOT EXISTS handovers(id TEXT PRIMARY KEY,battle_id TEXT,version INTEGER,state TEXT,receipt TEXT);
+            CREATE TABLE IF NOT EXISTS browser_placements(request_id TEXT PRIMARY KEY,battle_id TEXT NOT NULL,scene TEXT NOT NULL,operation TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS browser_placements_scene ON browser_placements(battle_id,scene);
             CREATE TABLE IF NOT EXISTS defeat_snapshots(battle_id TEXT NOT NULL,scene_id TEXT NOT NULL,version INTEGER NOT NULL,archive TEXT NOT NULL,view TEXT NOT NULL,native TEXT NOT NULL,archive_sha256 TEXT NOT NULL,PRIMARY KEY(battle_id,scene_id));''')
             if 'native' not in {r[1] for r in db.execute('PRAGMA table_info(battles)')}:
                 db.execute('ALTER TABLE battles ADD COLUMN native TEXT')
@@ -134,7 +156,12 @@ class SessionStore:
             return bool(helper_hash) and hashlib.sha256(frozen_helper.read_bytes()).hexdigest()==helper_hash
         except (OSError,ValueError,TypeError):return False
 
+    def _require_host_execution(self):
+        if self.browser_only:
+            raise ValueError('native operation requires browser execution')
+
     def _validate(self,archive,operations):
+        self._require_host_execution()
         if self.resident_validation and self._resident_compatible():
             from .resident_validator import validator_for
             response=validator_for(self.path,self.public_root,ROOT/'scripts/tome_resident_validator.mjs').request(
@@ -152,24 +179,31 @@ class SessionStore:
         return response
 
     def _legacy_validate(self,archive,operations):
+        self._require_host_execution()
         if isinstance(archive,dict) and archive.get('format')=='tome-partition-session-v1':
             raise ValueError('operation is unavailable for partition sessions')
         return self.validator(archive,operations)
 
-    def get(self,battle_id):
+    def get(self,battle_id,*,projection=False):
         with self.connect() as db:
-            row=db.execute('SELECT version,state,archive,view,native FROM battles WHERE id=?',(battle_id,)).fetchone()
+            fields=("version,state,json_extract(archive,'$.format','$.audit','$.events'),view"
+                    if projection else 'version,state,archive,view,native')
+            row=db.execute(f'SELECT {fields} FROM battles WHERE id=?',(battle_id,)).fetchone()
             if not row:raise KeyError('unknown battle')
             view=json.loads(row[3])
-            result={'battle_id':battle_id,'version':row[0],'state':row[1],'archive':json.loads(row[2]),
-                    'view':view,'native':json.loads(row[4]) if row[4] else None}
+            result={'battle_id':battle_id,'version':row[0],'state':row[1],'view':view}
+            if projection:
+                format_,audit,events=json.loads(row[2])
+                result['archive']={'format':format_,'audit':audit or [],'events':events or []}
+            else:
+                result.update(archive=json.loads(row[2]),native=json.loads(row[4]) if row[4] else None)
             if view.get('status')=='defeat' and view.get('campaign_bound') is True:
                 result['terminal_pending']=(view.get('campaign_withdrawn') is True or db.execute(
                     "SELECT 1 FROM handovers WHERE battle_id=? AND version=? AND state='terminal_pending'",
                     (battle_id,row[0])).fetchone() is not None)
             return result
 
-    def save(self,request):
+    def save(self,request,*,partition_delta=None,browser_departure=None,browser_placement=None):
         from .browser_checkpoint import (COMPACT_RECEIPT_PREFIX, compact_receipt_matches,
                                          compact_receipt_request, restore_submission,
                                          retain_submission, submission_digest)
@@ -179,7 +213,11 @@ class SessionStore:
         if 'loot_choices' in request:
             if not handover or not self.native_checkpoints:raise ValueError('loot requires a native handover')
             validate_loot_choices(request['loot_choices'])
-        encoded=wire(request)
+        if browser_departure is not None and (partition_delta is None or not handover or not self.native_checkpoints):
+            raise ValueError('departure requires a native handover delta')
+        if browser_placement is not None and (partition_delta is None or handover or not self.native_checkpoints):
+            raise ValueError('placement requires an active browser checkpoint')
+        encoded=wire(request if partition_delta is None else {**request,'partition_delta_digest':partition_delta[1]})
         raw=encoded.encode('utf-8')
         if len(raw)>CHECKPOINT_ENVELOPE_LIMIT:raise ValueError('checkpoint capacity exceeded')
         has_snapshot='snapshot' in request
@@ -204,13 +242,18 @@ class SessionStore:
             # The writer transaction serializes the check and the file publish.
             if has_snapshot:
                 retain_submission(self.path,original_digest,raw)
-            else:
+            elif partition_delta is None:
                 request,raw=restore_submission(self.path,request,original_digest)
             saved_request=compact_receipt_request(original_digest,raw) if raw is not None and 'snapshot' in request else encoded
             del raw,encoded
             bid=request.get('battle_id') or uuid.uuid4().hex
             prior=db.execute('SELECT version,state,archive,view FROM battles WHERE id=?',(bid,)).fetchone()
-            incoming=request['archive'];events=incoming.get('events',[])
+            incoming=request['archive']
+            if partition_delta is not None:
+                if not prior or json.loads(prior[2]).get('format')!='tome-partition-session-v1':
+                    raise ValueError('checkpoint delta requires a partition parent')
+                incoming={**json.loads(prior[2]),'final':incoming['final']}
+            events=incoming.get('events',[])
             if not isinstance(events,list):raise ValueError('invalid checkpoint events')
             if incoming.get('format')=='tome-native-session-v1':
                 if not self.native_checkpoints:raise ValueError('native checkpoints unavailable')
@@ -236,10 +279,34 @@ class SessionStore:
                 permitted=[]
             if [e for e in events if e.get('kind') in ('dm_transition','campaign_next','campaign_items','campaign_adopt','campaign_reconcile','campaign_settle','campaign_wipeout')]!=permitted:raise ValueError('unauthorized DM transition')
             partitioned=bool(prior and prev.get('format')=='tome-partition-session-v1')
+            departure=None
+            placement=None
             if partitioned:
-                from .browser_checkpoint import accept_snapshot
-                verified=accept_snapshot(db,bid,version,prev,incoming,request.get('snapshot'))
-                self._partition_stage_tx(db,bid,version,rid,verified)
+                from .browser_checkpoint import accept_snapshot,accept_snapshot_state
+                commit_partitions=None
+                if partition_delta is None:
+                    verified=accept_snapshot(db,bid,version,prev,incoming,request.get('snapshot'))
+                else:
+                    snapshot,_,write_delta=partition_delta
+                    native=json.loads(db.execute('SELECT native FROM battles WHERE id=?',(bid,)).fetchone()[0]) or {}
+                    digest=snapshot['archive']['base']['manifest_sha256']
+                    if browser_departure is not None:
+                        departure=browser_departure(prev,native)
+                    if browser_placement is not None:
+                        placement=browser_placement(db,bid,version,prev,prior_view,native)
+                    authorized=departure or placement
+                    expected={**prev,'audit':authorized['audit']} if authorized else prev
+                    verified=accept_snapshot_state(version,expected,incoming,snapshot,digest,prior_view,native,
+                                                   campaign_admin=departure is not None)
+                    old_area=native.get('local_areas') or {}
+                    new_area=verified['native'].get('local_areas') or {}
+                    if departure is None and any(old_area.get(key)!=new_area.get(key) for key in ('current_area','current_floor','outside')):
+                        raise ValueError('browser save cannot change the battle area')
+                    commit_partitions=lambda _:write_delta(db,bid,version,rid,prev['base']['manifest_sha256'])
+                if commit_partitions is None:
+                    self._partition_stage_tx(db,bid,version,rid,verified)
+                else:
+                    self._partition_stage_tx(db,bid,version,rid,verified,commit_partitions=commit_partitions)
             else:
                 if 'snapshot' in request:raise ValueError('browser snapshot requires a partition parent')
                 verified=self._legacy_validate(request['archive'],[])
@@ -258,6 +325,9 @@ class SessionStore:
             if archive.get('format')=='tome-native-session-v1':receipt['native_checkpoint']=True
             if archive.get('format')=='tome-partition-session-v1':receipt['partition_checkpoint']=True
             if partitioned:receipt.update(validation='snapshot_integrity',combat_replayed=False)
+            if placement:
+                db.execute('INSERT INTO receipts VALUES (?,?,?)',
+                           (placement['id'],wire(placement['request']),wire(placement['receipt'])))
             if terminal_handover:
                 receipt['terminal_pending']=True
                 db.execute('INSERT INTO handovers VALUES(?,?,?,?,?)',
@@ -268,16 +338,37 @@ class SessionStore:
                 if 'loot_choices' in request:
                     payload['loot_choices']=request['loot_choices']
                     receipt['loot_pending']=True
+                if departure:
+                    payload['browser_departure']={key:departure[key] for key in ('loot','world_clock')}
+                    payload['browser_departure']['source_version']=next_version
+                    receipt['loot_pending']=True
+                    for delivered in departure.get('experience',[]):
+                        grant=delivered['request'];identity=grant['operation_id']
+                        native_receipt={'verified':True,'operation_id':identity,'battle_id':bid,
+                                        'version':next_version,'receipt':delivered['receipt']}
+                        db.execute('INSERT INTO receipts VALUES(?,?,?)',
+                                   (identity,wire({'battle_id':bid,'request':grant}),wire(native_receipt)))
+                    if departure.get('experience'):
+                        payload['browser_departure']['experience']=departure['experience']
                 if partitioned:
                     from dm_mvp.battle_summary import summary_from_store
-                    payload['battle_summary']=summary_from_store(db,bid,next_version,view,verified.get('native')or{})
+                    summary_view={**view,'status':departure['status']} if departure else view
+                    summary_native=verified.get('native')or{}
+                    if departure:
+                        summary_native={**summary_native,'actors':departure['actors']}
+                        if 'party' in departure:summary_view={**summary_view,'party':departure['party']}
+                    payload['battle_summary']=summary_from_store(db,bid,next_version,summary_view,summary_native)
                 db.execute('INSERT INTO handovers VALUES(?,?,?,?,?)',(hid,bid,next_version,'pending',wire(payload)))
             db.execute('INSERT INTO receipts VALUES(?,?,?)',(rid,saved_request,wire(receipt)))
             return receipt
 
-    def pending(self):
+    def pending(self,battle_id=None):
         with self.connect() as db:
-            return [json.loads(r[0]) for r in db.execute("SELECT receipt FROM handovers WHERE state='pending' ORDER BY rowid")]
+            if battle_id is None:
+                rows=db.execute("SELECT receipt FROM handovers WHERE state='pending' ORDER BY rowid")
+            else:
+                rows=db.execute("SELECT receipt FROM handovers WHERE state='pending' AND battle_id=? ORDER BY rowid",(battle_id,))
+            return [json.loads(r[0]) for r in rows]
 
     def freeze_defeat(self,battle_id,version):
         """Preserve the verified terminal replay before any post-battle operation."""
@@ -329,18 +420,28 @@ class SessionStore:
             verified,partitioned=self._partition_or_legacy_tx(db,battle_id,version,json.loads(row[2]),[operation],expected_world=world_id,request_id=request_id)
             results=verified.get('results',[]); native=verified.get('native') or {}; view=verified.get('view') or {}
             if len(results)!=1 or results[0].get('accepted') is not True or not isinstance(results[0].get('transition'),dict): raise ValueError('wipeout replay unavailable')
-            transition=results[0]['transition']; prior=before_native['party']; after=native.get('party')
-            if (transition.get('world_id')!=world_id or transition.get('location')!=world_location or transition.get('leader_uid')!=prior[0]['uid'] or transition.get('leader_hp')!=1
-                or not isinstance(after,list) or len(after)!=1 or after[0].get('uid')!=prior[0]['uid'] or after[0].get('world_id')!=prior[0]['world_id'] or after[0].get('hp')!=1 or after[0].get('down') is not False
-                or view.get('status')!='defeat'): raise ValueError('wipeout projection mismatch')
-            if transition.get('victor')!=victor: raise ValueError('defeat victor receipt mismatch')
-            participants=transition.get('participants')
-            if not isinstance(participants,list) or len(participants)!=len(prior) or any(x.get('uid')!=p['uid'] or x.get('person_id')!=p['world_id'] or x.get('role')!=('leader' if i==0 else 'member') for i,(x,p) in enumerate(zip(participants,prior))): raise ValueError('wipeout participant mismatch')
+            transition=results[0]['transition']
+            self.validate_wipeout(transition,before_native['party'],native,view,world_id,world_location,victor)
             new_version=self._partition_stage_tx(db,battle_id,version,request_id,verified) if partitioned else version+1
             db.execute('UPDATE battles SET version=?,archive=?,view=?,native=? WHERE id=?',(new_version,wire(verified['archive']),wire(view),wire(native),battle_id))
             receipt={'verified':True,'battle_id':battle_id,'scene_id':frozen[0],'parent_version':version,'version':new_version,'archive_sha256':frozen[1],'transition':transition}
             db.execute('INSERT INTO receipts VALUES(?,?,?)',(request_id,encoded,wire(receipt)))
             return receipt
+
+    @staticmethod
+    def validate_wipeout(transition,prior,native,view,world_id,world_location,victor):
+        after=native.get('party')
+        if (not isinstance(transition,dict) or transition.get('world_id')!=world_id or transition.get('location')!=world_location
+            or transition.get('leader_uid')!=prior[0]['uid'] or transition.get('leader_hp')!=1
+            or not isinstance(after,list) or len(after)!=1 or after[0].get('uid')!=prior[0]['uid']
+            or after[0].get('world_id')!=prior[0]['world_id'] or after[0].get('hp')!=1 or after[0].get('down') is not False
+            or view.get('status')!='defeat'): raise ValueError('wipeout projection mismatch')
+        if transition.get('victor')!=victor: raise ValueError('defeat victor receipt mismatch')
+        participants=transition.get('participants')
+        if (not isinstance(participants,list) or len(participants)!=len(prior)
+            or any(not isinstance(x,dict) or x.get('uid')!=p['uid'] or x.get('person_id')!=p['world_id']
+                   or x.get('role')!=('leader' if i==0 else 'member') for i,(x,p) in enumerate(zip(participants,prior)))):
+            raise ValueError('wipeout participant mismatch')
 
     def next_scene(self,battle_id,version,request_id,scene):
         if not getattr(self,'_campaign_next_certified',False):
@@ -554,6 +655,7 @@ class SessionStore:
             archive=json.loads(row[2]);view=json.loads(row[3]);native=json.loads(row[4]) if row[4] else {}
             if archive.get('format')!='tome-native-session-v1' or archive.get('build')!=trusted_scope['build'] or not loadout_boundary({'state':row[1],'view':view,'native':native}):
                 raise ValueError('safe trusted native migration required')
+            self._require_host_execution()
             script=self._partition_frozen_host('tome_partition_migrate.mjs',trusted_scope['build'])
             response={};failure=None
             try:
@@ -691,6 +793,7 @@ class SessionStore:
 
     def _partition_execute_tx(self, db, battle_id, version, archive, operations, selection, *, delta_events=None, expected_world=None, expected_final=None, request_id=None, resident=None, pending_ref=None):
         """Restore an authorized version in a disposable server VM inside the write lock."""
+        self._require_host_execution()
         from . import native_partition_store as parts
         if not self._partition_experimental: raise ValueError('partition sessions unavailable')
         if not db.in_transaction:raise ValueError('partition validation transaction required')
@@ -831,7 +934,7 @@ class SessionStore:
         if expected_campaign is not None and candidate['manifest'].get('campaign_id')!=expected_campaign:raise ValueError('partition campaign mismatch')
         return {**candidate,'results':checked.get('results',[]),'ok':True},True
 
-    def _partition_stage_tx(self,db,battle_id,version,request_id,candidate):
+    def _partition_stage_tx(self,db,battle_id,version,request_id,candidate,*,commit_partitions=None):
         """Stage validated VM output alongside the caller's battle update."""
         from . import native_partition_store as parts
         row=db.execute('SELECT version,state,archive,view,native FROM battles WHERE id=?',(battle_id,)).fetchone()
@@ -846,18 +949,21 @@ class SessionStore:
         expected_sha=candidate.get('archive',{}).get('base',{}).get('manifest_sha256')
         if not isinstance(expected_sha,str) or not parts.DIGEST.fullmatch(expected_sha):
             raise ValueError('partition candidate manifest digest required')
-        if '_hot_prepared' in candidate:
+        handover = None
+        if row[1]=='suspended':
+            handovers=db.execute("SELECT id,version,receipt FROM handovers WHERE battle_id=? AND state='pending'",(battle_id,)).fetchall()
+            if len(handovers)!=1 or handovers[0][1]!=version:raise ValueError('pending handover mismatch')
+            handover = handovers[0]
+        _record_partition_history(db, battle_id, row, handover)
+        if commit_partitions is not None:
+            next_version=commit_partitions(expected_sha)
+        elif '_hot_prepared' in candidate:
             from . import native_partition_hot as hot
             prepared=candidate['_hot_prepared']
             if prepared.digest!=expected_sha:raise ValueError('hot candidate digest mismatch')
             next_version=hot.commit_hot(db,battle_id=battle_id,expected_version=version,request_id=request_id,parent=candidate['_hot_parent'],prepared=prepared)
         else:
             next_version=parts.commit(db,battle_id=battle_id,expected_version=version,request_id=request_id,manifest=candidate['manifest'],blobs=candidate['blobs'],expected_manifest_sha256=expected_sha)
-        db.execute('INSERT INTO native_partition_battle_history VALUES (?,?,?,?,?,?)',(battle_id,*row))
-        if row[1]=='suspended':
-            handovers=db.execute("SELECT id,version,receipt FROM handovers WHERE battle_id=? AND state='pending'",(battle_id,)).fetchall()
-            if len(handovers)!=1 or handovers[0][1]!=version:raise ValueError('pending handover mismatch')
-            db.execute('INSERT INTO native_partition_handover_history VALUES (?,?,?,?)',(battle_id,version,handovers[0][0],handovers[0][2]))
         return next_version
 
     def supports_batched_area_entry(self, archive):
@@ -1123,7 +1229,7 @@ class SessionStore:
 
     def _execute_loadout(self,battle_id,version,request_id,world_id,request,world_location,observation_id,*,server_only):
         args=(battle_id,version,request_id,world_id,request,world_location,observation_id)
-        if (not self._partition_resident or not isinstance(request,dict)
+        if (self.browser_only or not self._partition_resident or not isinstance(request,dict)
                 or request.get('operation') not in RESIDENT_LOADOUT_OPERATIONS):
             return self._apply_loadout_impl(*args,server_only=server_only)
         if not self._partition_experimental:raise ValueError('partition sessions unavailable')
@@ -1491,7 +1597,8 @@ class SessionStore:
             db.execute('INSERT INTO receipts VALUES(?,?,?)',(request_id,encoded,wire(receipt)))
             return receipt
 
-    def resolve(self,handover_id,request_id,operations,*,trusted_area=None):
+    @staticmethod
+    def validate_resume_operations(request_id,operations):
         if not isinstance(request_id,str) or not request_id or not isinstance(operations,list) or len(operations)>16:raise ValueError('invalid DM resolution')
         for op in operations:
             if isinstance(op,dict)and op.get('operation')=='spawn_enemy':
@@ -1499,6 +1606,9 @@ class SessionStore:
                 from tome_mvp.placement import validate_spawn
                 validate_spawn(op);continue
             if not isinstance(op,dict) or set(op)-{'operation','target','operation_id'} or op.get('operation') not in ('recruit','surrender') or not isinstance(op.get('operation_id'),str) or not str(op.get('target','')).isdigit():raise ValueError('invalid DM operation')
+
+    def resolve(self,handover_id,request_id,operations,*,trusted_area=None):
+        self.validate_resume_operations(request_id,operations)
         if trusted_area is not None:
             if not self.native_checkpoints or not isinstance(trusted_area,dict):raise ValueError('native area reentry unavailable')
             from dm_mvp.local_area import elapsed_days
@@ -1591,13 +1701,12 @@ class SessionStore:
                 if len(pending)!=1 or pending[0][1]!=version: raise ValueError('pending handover mismatch')
             old_archive=json.loads(row[2])
             if old_archive.get('build')!=trusted_scope['build']: raise ValueError('partition base build mismatch')
+            _record_partition_history(db, battle_id, row, pending[0] if pending else None)
             new_version=partitions.commit(db,battle_id=battle_id,expected_version=version,request_id=request_id,manifest=manifest,blobs=candidate['blobs'])
-            db.execute('INSERT INTO native_partition_battle_history VALUES (?,?,?,?,?,?)',(battle_id,*row))
             db.execute('UPDATE battles SET version=?,archive=?,view=?,native=? WHERE id=? AND version=?',
                        (new_version,wire(candidate['archive']),wire(candidate['view']),wire(candidate['native']),battle_id,version))
             if db.execute('SELECT changes()').fetchone()[0]!=1: raise ValueError('partition battle update conflict')
             if pending:
-                db.execute('INSERT INTO native_partition_handover_history VALUES (?,?,?,?)',(battle_id,version,pending[0][0],pending[0][2]))
                 handover=json.loads(pending[0][2]);handover['receipt']['version']=new_version;handover['view']=candidate['view']
                 db.execute('UPDATE handovers SET version=?,receipt=? WHERE id=? AND version=?',
                            (new_version,wire(handover),pending[0][0],version))
